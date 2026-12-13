@@ -1,35 +1,33 @@
-<p align="center">
-  <a href="https://github.com/uselupa/lupa">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/uselupa/lupa/main/docs/brand/lupa-wordmark-dark.svg">
-      <img alt="Lupa" src="https://raw.githubusercontent.com/uselupa/lupa/main/docs/brand/lupa-wordmark-light.svg" height="56">
-    </picture>
-  </a>
-</p>
+# lupa-web
 
-<h1 align="center">Lupa — Web</h1>
+The web screen of Lupa, in three parts.
 
-<p align="center">
-  <a href="https://github.com/uselupa/lupa-web/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/uselupa/lupa-web/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-FF6B4A?style=flat-square"></a>
-  <a href="https://github.com/uselupa/lupa-web/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/uselupa/lupa-web?style=flat-square&color=1C0F23&label=release"></a>
-  <a href="https://github.com/uselupa/lupa"><img alt="Part of Lupa" src="https://img.shields.io/badge/part%20of-Lupa-FFC857?style=flat-square"></a>
-</p>
+| Part | What it is | Status |
+|---|---|---|
+| `packages/core` | TypeScript, no DOM: server calls, what a watch is and how it is doing, turning captured events into runs, routes, theme choice, line selection and keys. Tested. | working |
+| `apps/web` | React 19 and Vite. Uses the same `app.css` and class names as the shipped screen, so it looks the same. The build is plain files that the server can serve from its jar. | sign-in, top bar, theme, Home, class screen with code, selection by mouse and keys, starting and stopping watches, runs and values (simple) |
+| `apps/desktop` | A Tauri window around the same build. Asks for the server address on sign-in. | written, not built here (needs the Tauri system libraries) |
 
-<p align="center"><i>Part of <a href="https://github.com/uselupa/lupa"><b>Lupa</b></a> — watch any line of a running program. No redeploy. No restart.</i></p>
+`src/` is the shipped plain JavaScript screen. It stays as the reference until the React screen has every
+screen of it, and `core` is tested against its functions.
 
----
+## Run
 
-This repository is new. The code is on its way.
+```
+npm install
+npm test                                  # core tests
+LUPA_SERVER=http://127.0.0.1:7500 npm run dev   # web, on http://localhost:8080
+npm run build                             # apps/web/dist
+python3 tests/react_keyboard.py <lupa build dir> <sources dir>   # real-server test
+```
 
-Part of [Lupa](https://github.com/uselupa/lupa).
+## Not in the React screen yet
 
----
+Requests, All watches, Connect, Settings, History, the drawer, the search box, the values panel with
+open objects, hidden and never-read chips. They show a short note and are done in the order of
+`lupa-web-gaps.md`.
 
-<p align="center">
-  <a href="https://github.com/uselupa/lupa">Lupa</a> ·
-  <a href="https://github.com/uselupa/.github/blob/main/CONTRIBUTING.md">Contributing</a> ·
-  <a href="https://github.com/uselupa/.github/blob/main/SECURITY.md">Security</a> ·
-  <a href="https://github.com/uselupa/.github/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a> ·
-  <a href="LICENSE">Apache 2.0</a>
-</p>
+## Native
+
+- Desktop: `apps/desktop` (Tauri). The server has to answer cross-origin calls from the app's origin.
+- Phone: not started. A React Native app would reuse `packages/core` and write its own screens.

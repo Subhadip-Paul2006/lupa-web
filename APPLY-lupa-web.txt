@@ -1,0 +1,9 @@
+cd lupa-web
+npm install
+npm test
+git init -b main
+git add -A
+echo "Add the React web screen, shared core package and desktop shell" > /tmp/m.txt
+git commit -F /tmp/m.txt
+git remote add origin https://github.com/uselupa/lupa-web.git
+git push -u origin main

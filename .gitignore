@@ -1,11 +1,4 @@
-node_modules/
-/dist/
-/build/
-/coverage/
-.env
-.env.*
-!.env.example
-*.log
-.idea/
-.vscode/
-.DS_Store
+node_modules
+dist
+.vite
+target

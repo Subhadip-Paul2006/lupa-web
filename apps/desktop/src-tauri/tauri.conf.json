@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Lupa",
+  "version": "0.1.0",
+  "identifier": "dev.lupa.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev -w @lupa/web",
+    "devUrl": "http://localhost:8080",
+    "beforeBuildCommand": "npm run build -w @lupa/web",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [{ "title": "Lupa", "width": 1440, "height": 900, "minWidth": 900, "minHeight": 600 }],
+    "security": { "csp": "default-src 'self'; connect-src 'self' http: https:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:" }
+  },
+  "bundle": { "active": true, "targets": "all", "icon": [] }
+}

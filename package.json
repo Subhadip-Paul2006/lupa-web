@@ -1,0 +1,11 @@
+{
+  "name": "lupa-web",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "test": "npm test -w @lupa/core",
+    "dev": "npm run dev -w @lupa/web",
+    "build": "npm run build -w @lupa/web",
+    "desktop": "npm run tauri -w @lupa/desktop -- dev"
+  }
+}
