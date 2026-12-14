@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { View } from "@lupa/core";
 import { fromHash, newestWatch, shortClass, themeChoice, toHash, type ThemeChoice } from "@lupa/core";
 import { api, mem, setToken, type AppInfo, type Me, type Method, type Probe } from "./lupa";
-import { SignIn } from "./SignIn";
+import { SignIn, SignInWaiting } from "./SignIn";
 import { ClassView } from "./ClassView";
 import { Home } from "./Home";
 import { Requests } from "./Requests";
@@ -40,6 +40,7 @@ function useNarrow(): boolean {
 export function App() {
   const [token, setTokenState] = useState<string | null>(() => { try { return sessionStorage.getItem("lupa.session"); } catch { return null; } });
   const [message, setMessage] = useState("");
+  const [restoring, setRestoring] = useState(() => { try { return Boolean(sessionStorage.getItem("lupa.session")); } catch { return false; } });   // a saved session is being checked on page load: the sign-in form is not drawn until it is known
   const [me, setMe] = useState<Me | null>(null);
   const [apps, setApps] = useState<AppInfo[]>([]);
   const [serial, setSerial] = useState(0);
@@ -115,10 +116,10 @@ export function App() {
     let live = true;
     api.get<Me>("/me").then((who) => {
       if (!live) return;
-      setMe(who);
+      setMe(who); setRestoring(false);
       try { sessionStorage.setItem("lupa.session", token); } catch { /* stays for this page only */ }
       refresh();
-    }).catch((failure) => { if (live) signOut(failure.status === 401 ? "That token was not accepted." : "Could not reach the server: " + failure.message); });
+    }).catch((failure) => { if (live) { setRestoring(false); signOut(failure.status === 401 ? "That token was not accepted." : "Could not reach the server: " + failure.message); } });
     const timer = setInterval(refresh, 4000);
     return () => { live = false; clearInterval(timer); };
   }, [token, refresh, signOut]);
@@ -184,6 +185,7 @@ export function App() {
     return () => { live = false; };
   }, [me, appsLoaded, probesLoaded, wanted, wantedClass, probes, apps, app, setApp]);
 
+  if (token && !me && restoring) return <SignInWaiting text="Checking your session" />;
   if (!token || !me) return <SignIn message={message} onToken={(value) => { setMessage(""); setTokenState(value); }} />;
 
   // app is "" only while no program is connected; hasApp says so, so a page never prints an empty name.

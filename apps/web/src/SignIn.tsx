@@ -5,6 +5,20 @@ import { Logo } from "./Logo";
 /** Which field a failed sign-in is about. The server's own words are shown under that field. */
 type Field = "password" | "code" | "token" | "form";
 
+/** The card with only the logo and one short line: shown while the saved session is checked on page load and while the server is asked whether it has an account, so the form is never half drawn. */
+export function SignInWaiting({ text }: { text: string }) {
+  return (
+    <main className="signin" aria-label="Sign in to Lupa" aria-busy="true">
+      <div className="sirow">
+        <section className="door siwaiting" aria-label={text}>
+          <div className="brand big"><Logo /></div>
+          <p className="siwait" role="status"><i aria-hidden="true" />{text}</p>
+        </section>
+      </div>
+    </main>
+  );
+}
+
 /** Sign in, create the first account, or sign in with a token. One card; while the server has no account it also shows the terminal line that carries the setup code. */
 export function SignIn({ onToken, message }: { onToken: (token: string) => void; message: string }) {
   const [firstAccount, setFirstAccount] = useState(false);   // the server has no account yet
@@ -18,13 +32,14 @@ export function SignIn({ onToken, message }: { onToken: (token: string) => void;
   const [server, setServer] = useState(serverBase());
   const [needAddress, setNeedAddress] = useState(() => serverBase() !== "");   // true once the address must be asked for: the page is not served by a Lupa server, or the server did not answer. It stays true so the field does not vanish while it is typed in.
   const [reached, setReached] = useState(true);
+  const [asked, setAsked] = useState(false);   // the server has answered (or not) whether it has an account: until then only the logo is drawn, so the heading does not change under the person
   const setup = firstAccount && !wantsSignIn;
   const address = server || window.location.origin;
 
   useEffect(() => {
     setReached(true);
-    fetch(url("/session")).then((r) => r.json()).then((first) => { setFirstAccount(Boolean(first.firstAccountNeeded)); if (serverBase() !== "") setNeedAddress(true); setReached(true); })
-      .catch(() => { setNeedAddress(true); setReached(false); });
+    fetch(url("/session")).then((r) => r.json()).then((first) => { setFirstAccount(Boolean(first.firstAccountNeeded)); if (serverBase() !== "") setNeedAddress(true); setReached(true); setAsked(true); })
+      .catch(() => { setNeedAddress(true); setReached(false); setAsked(true); });
   }, [server]);
 
   const unreachable = (failure: unknown) => "Could not reach the server at " + address + ": " + (failure as Error).message + ". Check that the server is running.";
@@ -71,6 +86,8 @@ export function SignIn({ onToken, message }: { onToken: (token: string) => void;
   const field = (which: Field, extra?: string) => ({ "aria-invalid": here(which) ? true : undefined, "aria-describedby": here(which) ? "si-err-" + which : undefined, className: extra });
   const note = (which: Field) => here(which) ? <div className="sierr" id={"si-err-" + which} role="alert">{here(which)}</div> : null;
 
+  if (!asked) return <SignInWaiting text="Contacting the server" />;
+
   return (
     <main className="signin" aria-label="Sign in to Lupa">
       <div className="sirow">
@@ -79,7 +96,7 @@ export function SignIn({ onToken, message }: { onToken: (token: string) => void;
           <h1>{setup ? "Create the first account" : "Sign in"}</h1>
           {setup && <p className="sub">This server has no accounts yet. The account you make now can see and change every application.</p>}
           {message && !problem && <p className="sinote" role="status">{message}</p>}
-          <form onSubmit={submit} noValidate>
+          <form onSubmit={submit} noValidate className={setup ? "setup" : undefined}>
             <label><b>Name</b><input value={name} placeholder="Your name" onChange={(e) => setName(e.target.value)} autoComplete="username" required /></label>
             <label><b>Password</b><input type="password" value={password} placeholder="A password" onChange={(e) => setPassword(e.target.value)} autoComplete={setup ? "new-password" : "current-password"} required {...field("password")} />{note("password")}</label>
             {setup && (
@@ -94,16 +111,15 @@ export function SignIn({ onToken, message }: { onToken: (token: string) => void;
               : <button type="submit" className="primary wide">{setup ? "Create account and sign in" : "Sign in"}</button>}
             {note("form")}
           </form>
-          {setup && <p className="siswitch">Already have an account? <button type="button" className="linkbtn" onClick={() => { setWantsSignIn(true); setProblem(null); }}>Sign in</button></p>}
+          {setup && <p className="siswitch">Already have an account? <button type="button" className="linkbtn" onClick={() => { setWantsSignIn(true); setProblem(null); }}>Sign in</button>, or use an access token.</p>}
           <details className="sitoken" open={tokenOpen || undefined}>
             <summary>Use an access token instead</summary>
             <form onSubmit={useToken}>
               <label><b>Access token</b><input type="password" value={raw} placeholder="Paste the token" onChange={(e) => setRaw(e.target.value)} autoComplete="off" {...field("token")} />{note("token")}</label>
               <span className="sihelp">A token is a long key given when the server started (the --user name:token option). It signs you in without a password.</span>
               <div className="sibtns">
-                {signing === "token"
-                  ? <span className="sidash" role="status">Signing in...</span>
-                  : <button type="submit" className="primary">Sign in with the token</button>}
+                <button type="submit" className="primary" aria-disabled={signing === "token" || undefined}>Sign in with the token</button>
+                {signing === "token" && <span className="sidash" role="status">Signing in...</span>}
               </div>
               {signing === "token" && <div className="sibusyline" role="status"><i aria-hidden="true" />Signing in. If this takes more than 10 seconds, check that the server is running.</div>}
             </form>
@@ -111,7 +127,7 @@ export function SignIn({ onToken, message }: { onToken: (token: string) => void;
           {needAddress && <details className="siserver" open>
             <summary>Server address</summary>
             <label><span className="muted">The Lupa server this page signs in to.</span>
-              <input value={server} placeholder="http://127.0.0.1:7500" aria-label="Lupa server address" autoComplete="off"
+              <input value={server} className="mono" placeholder="http://127.0.0.1:7500" aria-label="Lupa server address" autoComplete="off"
                 onChange={(e) => { const v = e.target.value.trim().replace(/\/+$/, ""); setServer(v); try { localStorage.setItem("lupa.server", v); } catch { /* kept for this visit only */ } }} />
             </label>
           </details>}
