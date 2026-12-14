@@ -21,12 +21,6 @@ npm run build                             # apps/web/dist
 python3 tests/react_keyboard.py <lupa build dir> <sources dir>   # real-server test
 ```
 
-## Not in the React screen yet
-
-Requests, All watches, Connect, Settings, History, the drawer, the search box, the values panel with
-open objects, hidden and never-read chips. They show a short note and are done in the order of
-`lupa-web-gaps.md`.
-
 ## Native
 
 - Desktop: `apps/desktop` (Tauri). The server has to answer cross-origin calls from the app's origin.
