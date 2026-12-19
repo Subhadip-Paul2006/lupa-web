@@ -26,7 +26,7 @@ import io, json, os, re, sys, time, http.server, threading, urllib.request, date
 from PIL import Image
 from harness import Stack, TOKEN
 
-SERVER = 7000 + os.getpid() % 500
+SERVER = int(os.environ.get("LUPA_TEST_SERVER", 7000 + os.getpid() % 500))
 WEB = SERVER + 600
 KEY = "a11ytestkey_0123456789"
 EXTRA = open(sys.argv[sys.argv.index("--extra-css") + 1]).read() if "--extra-css" in sys.argv else ""   # try a proposed fix for a finding in another file
@@ -45,7 +45,6 @@ KNOWN: list = [
     ("name", r"^Requests", r"rq-row", "Requests.tsx line 95: the focusable role=row has no name; add aria-label like \"GET /orders/7, 1400 ms, 2 min ago\" (result, method, address, took, when)"),
     ("ring", r".", r"input#find", "Shell.tsx / app.css line 95 `.finder input:focus { box-shadow: 0 0 0 3px rgba(255,107,74,.25); outline: 0 }`: 1.5 : 1; add `.finder input:focus-visible { outline: 2px solid var(--val); outline-offset: 2px }`"),
     ("ring", r"^Home", r"input#home-find", "Home.tsx / app.css line 130 and 761 `.finder.big input` (box-shadow none, border brand): 2.2 to 2.8 : 1; same gold outline on :focus-visible"),
-    ("modal", r"^Menu", r".", "Shell.tsx MenuPanel: set `inert` on header.top, main.view and the rail while the Menu is open (as Drawer.tsx now does for main.view), and give the focus back to the Menu button on Esc"),
 ]
 
 # ---------------------------------------------------------------------------------------------------------------- in-page code
@@ -578,9 +577,9 @@ def main():
         pg.keyboard.press("Escape")
         pg.goto(s.web + "#/all"); pg.wait_for_selector(".places", timeout=10000)
         au.screen("All watches")
-        pg.goto(s.web + "#/requests"); pg.wait_for_selector(".rq-row", timeout=15000)
+        pg.goto(s.web + "#/requests"); pg.wait_for_selector(".lr-row", timeout=15000)
         au.screen("Requests")
-        pg.click(".rq-row:has-text('ArithmeticException')"); pg.wait_for_selector(".rq-facts"); pg.wait_for_selector(".rq-lastrow", timeout=15000)
+        pg.click(".lr-row:has-text('ArithmeticException')"); pg.wait_for_selector(".rq-facts"); pg.wait_for_selector(".rq-lastrow", timeout=15000)
         au.screen("Request open")
         pg.click(".rq-lastrow button:has-text('Send this request again')"); pg.wait_for_selector("h1:has-text('Send a request again')")
         au.screen("Send again")
@@ -589,7 +588,7 @@ def main():
         pg.click("text=This is a test environment, not production"); pg.click("button:has-text('Add test environment')")
         pg.wait_for_selector("select[aria-label='Test environment']", timeout=10000)
         au.screen("Send again, with a test environment")
-        pg.click("button:has-text('Back to the request')"); pg.click("button:has-text('Back to requests')"); pg.wait_for_selector(".rq-row")
+        pg.click("button:has-text('Back to the request')"); pg.click("button:has-text('Back to requests')"); pg.wait_for_selector(".lr-row")
         pg.click("button:has-text('Change for demo')"); pg.wait_for_selector("h1:has-text('Request storage')")
         au.screen("Request storage")
         pg.goto(s.web + "#/connect"); pg.wait_for_selector(".ac-page")
@@ -600,7 +599,7 @@ def main():
         pg.get_by_role("button", name="See one line for each place").click(); pg.wait_for_selector(".ac-places")
         au.screen("Apps, one line for each place")
         pg.click("button.menubtn"); pg.click(".menuitem:has-text('History')"); pg.wait_for_selector("#history-page")
-        pg.wait_for_selector("#history-page .hx-table, #history-page .hx-fail", timeout=10000)
+        pg.wait_for_selector("#history-page .hxo-row, #history-page .hxo-fail", timeout=10000)
         au.screen("History")
         pg.keyboard.press("Escape")
         pg.goto(s.web + "#/settings"); pg.wait_for_selector("#settings-page"); pg.wait_for_selector("input[aria-label='Hidden names']")

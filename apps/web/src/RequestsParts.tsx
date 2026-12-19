@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ago as since } from "./describe";
 import { api } from "./lupa";
 import { PageTitle } from "./Shell";
+import { OffControl } from "./ListBits";
 import type { C, Req } from "./RequestsState";
 
 function plainNote(note: string | undefined): string {
@@ -161,11 +162,13 @@ export function SendCard({ c, request }: { c: C; request: Req }) {
           <label className="rq-field"><span>Test environment</span>
             <span className="rq-pickrow">
               <TargetPicker c={c} />
-              <button type="button" className={c.me.write ? "primary" : "dashed"} disabled={c.busy || !c.me.write} onClick={() => c.sendAgain(request, false)}>{c.busy ? "Sending..." : "Send again"}</button>
+              {c.me.write
+                ? <button type="button" className="primary" disabled={c.busy} onClick={() => c.sendAgain(request, false)}>{c.busy ? "Sending..." : "Send again"}</button>
+                : <OffControl label="Replay this request, off" describedBy="rq-send-why" onPress={() => document.getElementById("rq-send-why")?.scrollIntoView({ block: "nearest" })}><span>Replay this request</span></OffControl>}
             </span>
           </label>
           <p className="rq-p">A request is only ever sent to a place on the list below.</p>
-          {!c.me.write && <p className="rq-lookline" role="status">{"You can only look, so Send again is off. " + LOOK_TEXT}</p>}
+          {!c.me.write && <p className="rq-lookline" id="rq-send-why" role="status">{"You can only look, so Replay is off. " + LOOK_TEXT}</p>}
         </>
       )}
       {c.error && <div className="rq-error" role="alert">{c.error}</div>}

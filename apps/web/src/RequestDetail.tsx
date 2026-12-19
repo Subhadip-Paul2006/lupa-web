@@ -3,6 +3,7 @@ import { api } from "./lupa";
 import { endpointShape, type C, type Req } from "./RequestsState";
 import { Badge, LOCK_ICON, LOOK_TEXT, dateTime, failed, keptUntil, plural, prettyBody, resultOf, shortClass, since } from "./RequestsParts";
 import { PageTitle } from "./Shell";
+import { OffControl } from "./ListBits";
 
 /** What the Trace tab says when this request has no trace: the board's own sentence, plus how to get one. */
 const NO_TRACE = "No trace was recorded for this request. Trace appears after you trace the next request like this one: press Trace the next one like this.";
@@ -405,10 +406,12 @@ export function RequestDetail({ c, request }: { c: C; request: Req }) {
           {site && site.className && site.line > 0 && (
             <button type="button" disabled={!c.me.write} title={c.me.write ? undefined : "You can only look, so there are no Watch buttons."} onClick={() => c.watchLine(site.className as string, site.line)}>{"Watch line " + site.line}</button>
           )}
-          <button type="button" onClick={() => c.setScreen("send")}>Send this request again</button>
+          {c.me.write
+            ? <button type="button" onClick={() => c.setScreen("send")}>Send this request again</button>
+            : <OffControl label="Replay this request, off" describedBy="rq-look-why" onPress={() => document.getElementById("rq-look-why")?.scrollIntoView({ block: "nearest" })}><span>Replay this request</span></OffControl>}
         </div>
         {c.watchNote && <div className="rq-error" role="alert">{c.watchNote}</div>}
-        {!c.me.write && <div className="rq-look" role="status">{LOCK_ICON}<span><b>You can only look.</b>{" Watch line and Send again are off. " + LOOK_TEXT}</span></div>}
+        {!c.me.write && <div className="rq-look" role="status">{LOCK_ICON}<span id="rq-look-why"><b>You can only look, so Replay is off.</b>{" Watch line is off too. " + LOOK_TEXT}</span></div>}
       </section>
       <section className="rq-card rq-inside" aria-label="More about this request">
         <div className="rq-cardhead">

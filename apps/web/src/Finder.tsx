@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type Method } from "./lupa";
 import { recentClasses, remember } from "./recent";
-import { bare, describeClass, knownMethods } from "./describe";
+import { allKnownMethods, bare, describeClass, knownMethods, onDescribed } from "./describe";
+import { classList, ensureClasses, isComplete } from "./classStore";
+import { MidName, PkgName, packageOf, simpleName } from "./names";
 import { askFocusNow } from "./focus";
 import type { Shared } from "./shared";
 
@@ -27,7 +29,22 @@ const kindOf = (row: Row): string => {
   const m = row.method;
   return m.end > m.line ? "method, lines " + m.line + " to " + m.end : "method, line " + m.line;
 };
-const methodLabel = (row: Extract<Row, { kind: "method" }>): string => bare(row.name) + "." + bare(row.method.name) + "(" + row.method.params.map((p) => p.trim().split(/\s+/)[0]).join(", ") + ")";
+const methodArgs = (m: Method): string => "(" + m.params.map((p) => p.trim().split(/\s+/)[0]).join(", ") + ")";
+const methodLabel = (row: Extract<Row, { kind: "method" }>): string => bare(row.name) + "." + bare(row.method.name) + methodArgs(row.method);
+
+/** How well a class name fits the text: the exact name first, then names that start with it, then names that contain it, then packages. */
+function rank(full: string, q: string): number {
+  const f = full.toLowerCase(), simple = f.slice(f.lastIndexOf(".") + 1);
+  if (f === q || simple === q) return 0;
+  if (simple.startsWith(q)) return 1;
+  if (simple.includes(q)) return 2;
+  return f.startsWith(q) ? 3 : 4;
+}
+const order = (q: string) => (a: string, b: string) => rank(a, q) - rank(b, q) || (rank(a, q) < 3 ? simpleName(a).length - simpleName(b).length : 0) || simpleName(a).localeCompare(simpleName(b)) || a.localeCompare(b);
+
+const CLASS_ROWS = 12, METHOD_ROWS = 10, DESCRIBE_AT_MOST = 24;
+/** "OrderService.process" asks for a method of a class; "com.booqi.salon.payment" asks for a package; "process" asks for classes and methods. */
+const classDotMethod = /^(.*?[A-Z][\w$]*)\.([a-z_][\w$]*)$/;
 
 function useNarrow(limit: number): boolean {
   const [narrow, setNarrow] = useState(() => window.innerWidth < limit);
@@ -59,50 +76,86 @@ export function Finder(props: FinderProps) {
   const typed = value.trim();
   const line = /:(\d+)(?:-(\d+))?$/.exec(typed);
 
+  const seq = useRef(0);
+  const [more, setMore] = useState("");
+
+  /** Class rows come at once (from what is known and from one answer of the server); method rows are added as the classes are described. */
   const search = async (text: string) => {
+    const mine = ++seq.current;
+    const alive = () => seq.current === mine && latest.current.trim() === text;
     setOpen(true);
     if (text.length < 2 || !app) {
-      setRows([]);
+      setRows([]); setMore("");
       setSay(app ? "Type a few letters of a class name, for example Order. A line or a block also works: OrderService:42 or OrderService:40-58." : "No application is connected yet.");
       return;
     }
     const name = text.split(":")[0];
-    const wanted = (name.split(".").pop() ?? "").toLowerCase();
+    const asked = !line ? classDotMethod.exec(name) : null;
+    const classPart = (asked ? asked[1] : name).toLowerCase();
+    // A method name starts with a small letter: "process" looks for methods too, "Salon" only for classes.
+    const methodPart = !line ? (asked ? asked[2] : !name.includes(".") && /^[a-z_]/.test(name) ? name : "").toLowerCase() : "";
+    ensureClasses(app, []);
+    const fromRecent = [...recentClasses(app, props.probes, props.me.name), ...props.probes.filter((p) => p.app === app).map((p) => p.class)];
+
+    let fetched: string[] = [];
+    let capped = false;
+    const build = () => {
+      const local = classList(app).filter((c) => c.toLowerCase().includes(classPart));
+      const all = [...new Set([...fetched, ...local])].sort(order(classPart));
+      const classRows: Row[] = all.slice(0, CLASS_ROWS).map((c) => { const list = knownMethods(app, c); return { kind: "class", name: c, methods: list ? list.length : null }; });
+      const methodRows: Extract<Row, { kind: "method" }>[] = [];
+      if (methodPart) {
+        const sources = new Map<string, Method[]>(allKnownMethods(app));
+        const scoped = asked ? all : [...sources.keys()];
+        for (const c of scoped) {
+          const list = sources.get(c);
+          if (!list) continue;
+          for (const m of list) if (!m.name.startsWith("new ") && bare(m.name).toLowerCase().includes(methodPart)) methodRows.push({ kind: "method", name: c, method: m });
+        }
+        methodRows.sort((x, y) => Number(bare(y.method.name).toLowerCase() === methodPart) - Number(bare(x.method.name).toLowerCase() === methodPart) || rank(x.name, classPart) - rank(y.name, classPart) || x.name.localeCompare(y.name));
+      }
+      const rowsNow = asked ? [...methodRows.slice(0, METHOD_ROWS + CLASS_ROWS)] : methodRows.length ? [...classRows.slice(0, 8), ...methodRows.slice(0, METHOD_ROWS)] : classRows;
+      return { rows: rowsNow, classCount: all.length, methodCount: methodRows.length, shownClasses: asked ? 0 : methodRows.length ? Math.min(8, classRows.length) : classRows.length, shownMethods: asked ? Math.min(methodRows.length, METHOD_ROWS + CLASS_ROWS) : Math.min(methodRows.length, METHOD_ROWS), all };
+    };
+    let describing = 0, described = 0;
+    const show = () => {
+      if (!alive()) return;
+      const r = build();
+      setRows(r.rows);
+      setActive((a) => Math.min(a, Math.max(0, r.rows.length - 1)));
+      const parts: string[] = [];
+      if (r.classCount > r.shownClasses && !asked) parts.push("Showing " + r.shownClasses + " of " + r.classCount + (!isComplete(app) && (capped || r.classCount >= 30) ? " or more" : "") + " classes.");
+      if (methodPart && r.methodCount > r.shownMethods) parts.push("Showing " + r.shownMethods + " of " + r.methodCount + " methods found so far.");
+      if (methodPart && describing > described) parts.push("Looking in " + (describing - described) + " more classes for methods…");
+      else if (methodPart && !asked && r.methodCount > 0 && describing > 0) parts.push("Methods were looked up in " + describing + " classes. Type the class too, for example OrderService." + methodPart + ", to find the rest.");
+      parts.push(r.rows.length > 0 ? "Keep typing to narrow the list." : "");
+      setMore(parts.filter(Boolean).join(" "));
+      setSay(r.rows.length === 0 && (fetchedDone || r.classCount === 0 && classList(app).length > 0) ? "The application has not used a class" + (methodPart && !line ? " or a method" : "") + " with “" + name + "” in its name yet." : "");
+    };
+    let fetchedDone = false;
+    const stop = onDescribed(() => { if (alive()) requestAnimationFrame(show); });
+    show();
+    // One question to the server for the class names; the answer is only used for the names it holds.
     try {
-      const found = (await api.get<string[]>("/classes?app=" + encodeURIComponent(app) + "&q=" + encodeURIComponent(name.split(".").pop() ?? ""))).slice(0, 12);
-      if (latest.current.trim() !== text) return;
-      // Other classes of the same packages, so a method name finds methods in classes whose own name does not match.
-      let others: string[] = [];
-      if (!line && wanted.length >= 2) {
-        const known = [...recentClasses(app, props.probes, props.me.name), ...props.probes.filter((p) => p.app === app).map((p) => p.class)];
-        const roots = [...new Set(known.map((c) => (c.includes(".") ? c.split(".")[0] : "")).filter((r) => r.length >= 2))];
-        if (roots.length === 0) roots.push(app);
-        const lists = await Promise.all(roots.slice(0, 3).map((r) => api.get<string[]>("/classes?app=" + encodeURIComponent(app) + "&q=" + encodeURIComponent(r)).catch(() => [] as string[])));
-        if (latest.current.trim() !== text) return;
-        others = [...new Set(lists.flat())].filter((c) => !found.includes(c)).slice(0, 12);
-      }
-      const build = (): Row[] => {
-        const out: Row[] = [];
-        for (const c of found) {
-          const list = knownMethods(app, c);
-          out.push({ kind: "class", name: c, methods: list ? list.length : null });
-        }
-        if (wanted) for (const c of [...found, ...others]) {
-          const list = knownMethods(app, c);
-          if (list) for (const m of list) if (bare(m.name).toLowerCase().includes(wanted) && !m.name.startsWith("new ")) out.push({ kind: "method", name: c, method: m });
-        }
-        const methods = out.filter((r) => r.kind === "method");
-        return methods.length ? [...out.filter((r) => r.kind === "class").slice(0, 8), ...methods].slice(0, 14) : out.slice(0, 14);
-      };
-      setRows(build()); setActive(0);
-      const none = () => "The application has not used a class" + (wanted && !line ? " or a method" : "") + " with “" + name + "” in its name yet.";
-      setSay(found.length === 0 && others.length === 0 ? none() : "");
-      // The first few classes are described, to say how many methods they have and to find methods by name.
-      if (!line) {
-        await Promise.all([...found.slice(0, 4), ...others].slice(0, 12).map((c) => describeClass(app, c)));
-        if (latest.current.trim() === text) { const built = build(); setRows(built); if (built.length === 0) setSay(none()); else setSay(""); }
-      }
-    } catch (failure) { setRows([]); setSay("Could not search: " + (failure as Error).message); }
+      fetched = (await api.get<unknown[]>("/classes?app=" + encodeURIComponent(app) + "&q=" + encodeURIComponent(classPart))).map((i) => (typeof i === "string" ? i : String((i as { name?: string }).name ?? ""))).filter(Boolean);
+      capped = fetched.length >= 30;
+      fetchedDone = true;
+      show();
+    } catch (failure) {
+      if (alive()) { fetchedDone = true; setRows([]); setSay("Could not search: " + (failure as Error).message); }
+      stop();
+      return;
+    }
+    // Methods: the classes that match come first, then the classes this person worked in, then the rest of the application.
+    if (!line && methodPart && alive()) {
+      const r = build();
+      const next = [...new Set([...(asked ? r.all : r.all.slice(0, 6)), ...fromRecent, ...classList(app)])].filter((c) => knownMethods(app, c) === undefined).slice(0, DESCRIBE_AT_MOST);
+      describing = next.length;
+      show();
+      await Promise.all(next.map((c) => describeClass(app, c, alive).then(() => { described++; })));
+      if (alive()) show();
+    }
+    stop();
   };
 
   useEffect(() => {
@@ -175,15 +228,21 @@ export function Finder(props: FinderProps) {
           if (e.key === "ArrowUp" && open && first) { e.preventDefault(); setActive((a) => Math.max(0, a - 1)); }
           if (e.key === "Enter" && open && first) { e.preventDefault(); choose(rows[Math.min(active, rows.length - 1)]); }
         }} />
-      <kbd>/</kbd>
+      <kbd data-tiny>/</kbd>
       {open && (
         <div id={big ? "home-palette" : "palette"} className="palette" role="listbox">
           {first && <div className="say hintline">{"Matches for \"" + typed.split(":")[0] + "\". Enter opens the first. Esc closes this list first, before anything else."}</div>}
+          {first && more && <div className="say more" role="status">{more}</div>}
           {!first && say && <div className="say">{say}</div>}
           {rows.map((row, i) => (
-            <button type="button" role="option" aria-selected={i === active} className={i === active ? "on" : undefined} key={row.kind + row.name + (row.kind === "method" ? row.method.line : "")} onMouseEnter={() => setActive(i)} onClick={() => choose(row)}>
-              <b className="mono">{row.kind === "class" ? row.name : methodLabel(row)}</b>
-              <span>{line ? "watch " + (line[2] ? "lines " + line[1] + " to " + line[2] : "line " + line[1]) : kindOf(row)}</span>
+            <button type="button" role="option" aria-selected={i === active} className={i === active ? "on" : undefined} key={row.kind + row.name + (row.kind === "method" ? row.method.line : "")}
+              aria-label={(row.kind === "class" ? row.name : row.name + "." + bare(row.method.name) + methodArgs(row.method)) + ", " + (line ? "watch " + (line[2] ? "lines " + line[1] + " to " + line[2] : "line " + line[1]) : kindOf(row))}
+              onMouseEnter={() => setActive(i)} onClick={() => choose(row)}>
+              <b className="mono">
+                {row.kind === "class" ? <MidName name={simpleName(row.name)} /> : <><MidName name={simpleName(row.name)} /><span className="fm">{"." + bare(row.method.name) + methodArgs(row.method)}</span></>}
+              </b>
+              {packageOf(row.name) && <PkgName pkg={packageOf(row.name)} className="fpkg" />}
+              <span className="fkind">{line ? "watch " + (line[2] ? "lines " + line[1] + " to " + line[2] : "line " + line[1]) : kindOf(row)}</span>
             </button>
           ))}
         </div>

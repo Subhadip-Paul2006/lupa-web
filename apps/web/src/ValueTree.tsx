@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { asContainer, asObject, shortType } from "@lupa/core";
 import { api, type Me } from "./lupa";
 import { canon } from "./describe";
+import { ConfirmBox } from "./ConfirmBox";
+import { OffButton } from "./ReadOnly";
 
 interface Shared { me: Me; setStatus(text: string): void }
 
@@ -66,18 +68,35 @@ export function flagOf(name: string, value: string, hiddenNames: string[]): Flag
 }
 
 function HideButton({ name, me, setStatus, onHead }: { name: string; me: Me; setStatus(text: string): void; onHead?: boolean }) {
-  if (!(me.allApplications && me.write) || name === "this" || /^\d+$/.test(name)) return null;
+  const [asking, setAsking] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (name === "this" || /^\d+$/.test(name)) return null;
+  if (!me.write) return <OffButton className={"thide" + (onHead ? " onhead" : "")} label={"Hide " + name + ", off"} reason="Hiding a name needs the role Can look and change watches.">Hide</OffButton>;
+  if (!me.allApplications) return null;
   const hide = async () => {
-    if (!window.confirm("Hide every variable or field called \"" + name + "\" for all applications? Its values show as *** in new captures. Earlier captures keep what they held. You can take the name off again in Settings.")) return;
+    setSaving(true); setFailed(false);
     try {
       const rules = await api.get<{ names: string[]; bodyNames: string[]; showOnly: unknown; shapes: unknown }>("/settings/masking");
       const names = Array.from(new Set(rules.names.concat(name)));
       const body = Array.from(new Set(rules.bodyNames.concat(name)));
       await api.send("/settings/masking", "POST", { names, bodyNames: body, showOnly: rules.showOnly, shapes: rules.shapes });
+      setAsking(false);
       setStatus("\"" + name + "\" is hidden from now on.");
-    } catch (failure) { setStatus((failure as Error).message); }
+    } catch { setFailed(true); }
+    setSaving(false);
   };
-  return <button type="button" className={"thide" + (onHead ? " onhead" : "")} title="Hide this name from now on" aria-label={"Hide " + name} onClick={hide}>Hide</button>;
+  return (
+    <>
+      <button type="button" className={"thide" + (onHead ? " onhead" : "")} title="Hide this name from now on" aria-label={"Hide " + name} onClick={() => { setFailed(false); setAsking(true); }}>Hide</button>
+      {asking && (
+        <ConfirmBox title={"Hide every value called \"" + name + "\"?"} keepLabel="Keep showing it" confirmLabel={failed ? "Try again" : "Hide it everywhere"} busy={saving} busyLabel="Hiding..."
+          error={failed ? "Could not save. Nothing was hidden. Check the server and try again." : undefined} onKeep={() => setAsking(false)} onConfirm={hide}>
+          {"Every variable or field called \"" + name + "\" shows as *** in new captures, in every application. Earlier captures keep what they held. You can take the name off again in Settings."}
+        </ConfirmBox>
+      )}
+    </>
+  );
 }
 
 /** Copies what Lupa read, or the path that reaches it, and says so. The copy is what Lupa holds, which is cut when the value was cut. */
@@ -226,6 +245,19 @@ export function ValueTree({ rootId, vals, query, me, setStatus, command, hiddenN
   /** Up and Down move between rows, Right opens a row, Left closes it (or goes to the row above it), Esc closes the panel. */
   const onKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+    // Tab from the head of an object goes to its Copy and Hide buttons. They are drawn only while the head or they have the focus, and the
+    // browser would find them hidden at the moment the head loses the focus, so the focus is handed over here and the buttons are kept drawn.
+    if (event.key === "Tab" && !event.shiftKey && target.classList.contains("thead")) {
+      const act = target.parentElement?.querySelector<HTMLElement>(":scope > .tact");
+      const first = act?.querySelector<HTMLElement>("button");
+      if (act && first) {
+        event.preventDefault();
+        act.style.display = "flex";
+        act.addEventListener("focusout", (out) => { if (!act.contains(out.relatedTarget as Node | null)) act.style.display = ""; });
+        first.focus();
+        return;
+      }
+    }
     if (target.closest("input, textarea, select, .tact")) return;
     const rows = [...(box.current?.querySelectorAll<HTMLElement>("[data-vrow]") ?? [])].filter((r) => r.offsetParent !== null);
     const at = rows.indexOf(target.closest<HTMLElement>("[data-vrow]") as HTMLElement);

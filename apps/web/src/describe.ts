@@ -1,4 +1,5 @@
-import type { RawEvent, Run } from "@lupa/core";
+import type { Probe, RawEvent, Run } from "@lupa/core";
+import { state } from "@lupa/core";
 import { api, type Method, type Outline } from "./lupa";
 
 /** One answer per class and application for the whole page visit, so the rail, the search list and the class view do not each ask again. */
@@ -16,23 +17,46 @@ export function giveMethods(app: string, className: string, methods: Method[] | 
   if (methods) answers.set(key(app, className), methods);
 }
 
+/** Every class whose methods are known so far, with its methods (the search list reads methods from here without asking again). */
+export function allKnownMethods(app: string): [string, Method[]][] {
+  const out: [string, Method[]][] = [];
+  const prefix = app + "\n";
+  for (const [k, v] of answers) if (v && k.startsWith(prefix)) out.push([k.slice(prefix.length), v]);
+  return out;
+}
+
+const listeners = new Set<() => void>();
+/** Called whenever the methods of one more class became known. Returns the way to stop listening. */
+export function onDescribed(cb: () => void): () => void { listeners.add(cb); return () => { listeners.delete(cb); }; }
+
+/** At most this many classes are described at the same time, so a screen full of classes cannot flood the application. */
+const SLOTS = 6;
+let running = 0;
+const waiting: (() => void)[] = [];
+const slot = (): Promise<void> => (running < SLOTS ? (running++, Promise.resolve()) : new Promise<void>((go) => waiting.push(() => { running++; go(); })));
+const free = (): void => { running--; waiting.shift()?.(); };
+
 /** Asks the application to describe a class. The application answers "pending" for a moment first; null means it never answered. */
-export function describeClass(app: string, className: string): Promise<Method[] | null> {
+export function describeClass(app: string, className: string, alive?: () => boolean): Promise<Method[] | null> {
   const k = key(app, className);
   const have = answers.get(k);
   if (have !== undefined) return Promise.resolve(have);
-  const running = asking.get(k);
-  if (running) return running;
+  const running0 = asking.get(k);
+  if (running0) return running0;
   const query = "app=" + encodeURIComponent(app) + "&class=" + encodeURIComponent(className);
   const job = (async () => {
-    for (let attempt = 0; attempt < 8; attempt++) {
-      try {
-        const outline = await api.get<Outline>("/describe?" + query);
-        if (outline && !outline.pending) { const list = outline.methods ?? null; if (list) answers.set(k, list); return list; }
-      } catch { return null; }
-      await new Promise((wait) => setTimeout(wait, 800));
-    }
-    return null;
+    await slot();
+    try {
+      if (alive && !alive()) return null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          const outline = await api.get<Outline>("/describe?" + query);
+          if (outline && !outline.pending) { const list = outline.methods ?? null; if (list) { answers.set(k, list); listeners.forEach((cb) => cb()); } return list; }
+        } catch { return null; }
+        await new Promise((wait) => setTimeout(wait, 800));
+      }
+      return null;
+    } finally { free(); }
   })().finally(() => { asking.delete(k); });
   asking.set(k, job);
   return job;
@@ -137,3 +161,21 @@ export const lineList = (lines: number[]): string => lines.join(", ").replace(/,
 
 /** An object's identity hash ("Node@3f2a") is different in every run and says nothing about the value, so two values that differ only there are the same value. */
 export const canon = (value: string | null | undefined): string => String(value ?? "").replace(/@[0-9a-f]{4,8}\b/g, "@");
+
+/**
+ * The one phrase for how many watches there are, on the rail, on All watches and on Home: "138 watches, 34 collecting".
+ * A watch is every watch the server holds for the application (running, waiting, could not start, finished).
+ * Collecting is a watch that is not finished and did not fail: it has values or waits for the code to run.
+ */
+export function watchWords(watches: number, collecting: number): string {
+  return (watches === 1 ? "1 watch" : watches.toLocaleString("en-GB") + " watches") + ", " + (collecting === 0 ? "none collecting" : collecting.toLocaleString("en-GB") + " collecting");
+}
+
+/** True while a watch still runs or waits for the code to run: not finished and not failed. */
+export function isCollecting(p: Probe): boolean {
+  const s = state(p);
+  return s.key !== "finished" && !(s.key === "problem" && s.done);
+}
+
+/** "138 watches, 34 collecting" for a list of watches. */
+export const watchPhrase = (list: Probe[]): string => watchWords(list.length, list.filter(isCollecting).length);
