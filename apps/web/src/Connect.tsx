@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, serverBase } from "./lupa";
 import type { Shared } from "./shared";
 import { ConfirmBox, disconnectText } from "./ConfirmBox";
+import { LockIcon } from "./ReadOnly";
 import { PageTitle } from "./Shell";
 
 interface Found {
@@ -363,12 +364,12 @@ export function Connect({ apps, probes, me, go, setStatus, refresh }: Shared) {
                 </div>
                 {r.online ? <span className="ac-state badge">{"Connected as " + r.app}</span> : <span className="ac-state">Not responding</span>}
                 {r.online && (
-                  <button type="button" disabled={lookOnly || leaving} aria-label={"Disconnect " + r.app + " process " + r.pid} className={lookOnly ? "ac-off" : ""}
-                    onClick={() => setAsking(r.key)}>Disconnect</button>
+                  <button type="button" disabled={leaving} aria-disabled={lookOnly || undefined} aria-describedby={lookOnly ? "why-" + r.key : undefined} aria-label={"Disconnect " + r.app + " process " + r.pid} className={lookOnly ? "ac-off offctl" : ""}
+                    onClick={() => { if (!lookOnly) setAsking(r.key); }}>{lookOnly && <LockIcon />}Disconnect</button>
                 )}
               </div>
-              {lookOnly && r.online && <p className="ac-why">You can only look, so Disconnect is off. Ask an administrator for the role Can look and change watches.</p>}
-              {r.online && asking === r.key && (
+              {lookOnly && r.online && <p className="ac-why" id={"why-" + r.key}>You can only look, so Disconnect is off. Ask an administrator for the role Can look and change watches.</p>}
+              {r.online && !lookOnly && asking === r.key && (
                 <ConfirmBox title={"Disconnect " + r.app + " on " + (r.host || found?.host || "this machine") + "?"} keepLabel="Keep it connected" confirmLabel={"Disconnect " + r.app}
                   busy={leaving} onKeep={() => setAsking(null)} onConfirm={() => leave(r.agent, r.app + (r.host ? " on " + r.host : ""))}>
                   {disconnectText(probes.filter((q) => q.app === r.app && q.status !== "EXPIRED" &&
@@ -468,8 +469,8 @@ export function Connect({ apps, probes, me, go, setStatus, refresh }: Shared) {
                                   onKeyDown={(e) => { if (e.key === "Enter" && !lookOnly) join(q, p.name); }} />
                               </label>
                             ) : !lookOnly && <button type="button" className="ac-link ac-rename" aria-label={"Name for " + p.name + " in Lupa: " + (NAMES[id] !== undefined ? NAMES[id] : p.app) + ". Change it"} onClick={() => setRenaming(id)}>{"as " + (NAMES[id] !== undefined ? NAMES[id] : p.app)}</button>}
-                            <button type="button" className="primary" disabled={lookOnly} onClick={() => join(q, p.name)}>Connect</button>
-                            {lookOnly && <p className="ac-why">You can only look, so connecting is off. Ask an administrator for the role Can look and change watches.</p>}
+                            <button type="button" className={"primary" + (lookOnly ? " offctl" : "")} aria-disabled={lookOnly || undefined} aria-describedby={lookOnly ? "why-" + id : undefined} onClick={() => { if (!lookOnly) join(q, p.name); }}>{lookOnly && <LockIcon />}Connect</button>
+                            {lookOnly && <p className="ac-why" id={"why-" + id}>You can only look, so connecting is off. Ask an administrator for the role Can look and change watches.</p>}
                             {q.problem && <p className="ac-why bad">{q.problem}</p>}
                           </div>
                         );

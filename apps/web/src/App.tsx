@@ -9,18 +9,24 @@ import { Requests } from "./Requests";
 import { AllWatches } from "./AllWatches";
 import { Connect } from "./Connect";
 import { Settings } from "./Settings";
-import { Drawer } from "./Drawer";
+import { HistoryOverlay } from "./Drawer";
 import { Rail } from "./Rail";
 import { FoldButton, Slim, useFold } from "./Fold";
 import { MenuPanel, PageFrame, TopBar, placeOf, type PlaceKey } from "./Shell";
 import { recentClasses } from "./recent";
 import { giveMethods } from "./describe";
-import { askFocusNow } from "./focus";
+import { askFocusNow, focusHeading } from "./focus";
 import type { Shared } from "./shared";
 
 function applyTheme(choice: ThemeChoice) {
   if (choice === "system") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.dataset.theme = choice;
+}
+
+/** A typed address #/history opens the page behind first (Home), then the overlay as one step on top, so Back and Close have somewhere to go. */
+if (typeof location !== "undefined" && location.hash === "#/history") {
+  history.replaceState(null, "", "#/");
+  history.pushState({ layer: "history" }, "", "#/history");
 }
 
 const NARROW = 1100;
@@ -59,16 +65,28 @@ export function App() {
   }, []);
   const [view, setView] = useState<View>(() => fromHash(location.hash));
   const [status, setStatus] = useState("");
-  const [drawer, setDrawer] = useState<null | "instances" | "history">(null);
+  const [historyOpen, setHistoryOpen] = useState(() => location.hash === "#/history");
   const [menu, setMenu] = useState(false);
   const menuWas = useRef(false);
+  /** Set when a place was chosen in the Menu: the focus then goes to the heading of the new page, not back to the Menu button. */
+  const wantHeading = useRef(false);
   useEffect(() => {
-    const parts = Array.from(document.querySelectorAll<HTMLElement>("main.view, .shellcrumbs, nav[aria-label='Watches and classes']"));
+    // While the Menu is open the page behind and the top bar take no Tab and are not read out (a click on the top bar closes the Menu).
+    const parts = Array.from(document.querySelectorAll<HTMLElement>("main.view, .shellcrumbs, nav[aria-label='Watches and classes'], header.top"));
     for (const el of parts) { if (menu) el.setAttribute("inert", ""); else if (menuWas.current) el.removeAttribute("inert"); }
-    if (menuWas.current && !menu) document.querySelector<HTMLElement>(".menubtn")?.focus();
+    if (menuWas.current && !menu && !wantHeading.current) document.querySelector<HTMLElement>(".menubtn")?.focus();
     menuWas.current = menu;
   }, [menu, view]);
   const [railOpen, setRailOpen] = useState(false);
+  const railWas = useRef(false);
+  useEffect(() => {
+    // The list sheet closed (Esc, Back, the dim layer): the focus goes back to the list button in the top bar, unless a page took it.
+    if (railWas.current && !railOpen) {
+      const active = document.activeElement;
+      if (!active || active === document.body) document.querySelector<HTMLElement>(".railbtn")?.focus();
+    }
+    railWas.current = railOpen;
+  }, [railOpen]);
   const [from, setFrom] = useState<View | null>(null);
   const [files, setFiles] = useState<Record<string, string>>({});
   const [outline, setOutline] = useState<{ className: string; methods: Method[] } | null>(null);
@@ -127,7 +145,9 @@ export function App() {
   // The Menu and the narrow-screen rail are one step in the browser history each: Back closes them.
   useEffect(() => {
     const on = () => {
-      setView(fromHash(location.hash));
+      const overlay = location.hash === "#/history";
+      setHistoryOpen(overlay);
+      if (!overlay) setView(fromHash(location.hash));   // the page behind the overlay keeps its place
       const layer = (history.state as { layer?: string } | null)?.layer;
       setMenu(layer === "menu");
       setRailOpen(layer === "rail");
@@ -145,15 +165,25 @@ export function App() {
     if ((history.state as { layer?: string } | null)?.layer) history.back();
     else { setMenu(false); setRailOpen(false); }
   }, []);
+  const closeHistory = useCallback(() => {
+    if ((history.state as { layer?: string } | null)?.layer === "history") history.back();
+    else { history.replaceState(null, "", "#/"); setHistoryOpen(false); setView(fromHash("#/")); }
+  }, []);
 
   const go = useCallback((next: View) => {
     const hash = toHash(next);
     const inLayer = Boolean((history.state as { layer?: string } | null)?.layer);
     if (inLayer) history.replaceState(null, "", hash);   // the layer's step is used up: choosing something leaves it
     else if (location.hash !== hash) history.pushState(null, "", hash);
-    setMenu(false); setRailOpen(false); setDrawer(null); setSerial((n) => n + 1);
+    setMenu(false); setRailOpen(false); setHistoryOpen(false); setSerial((n) => n + 1);
     setView(next);
   }, []);
+
+  useEffect(() => {
+    if (!wantHeading.current) return;
+    wantHeading.current = false;
+    focusHeading();
+  }, [serial]);
 
   const app = apps.some((a) => a.app === chosen) ? chosen : apps[0]?.app ?? "";
 
@@ -202,7 +232,14 @@ export function App() {
 
   const openClass = (className: string, watchId: string | null) => go({ name: "class", className, watchId });
   const place = (key: PlaceKey) => {
-    if (key === "history") { setMenu(false); if ((history.state as { layer?: string } | null)?.layer) history.back(); setDrawer("history"); return; }
+    if (key === "history") {
+      // The Menu's own step becomes the History step: one step in the browser history, address #/history.
+      if ((history.state as { layer?: string } | null)?.layer) history.replaceState({ layer: "history" }, "", "#/history");
+      else history.pushState({ layer: "history" }, "", "#/history");
+      setMenu(false); setRailOpen(false); setHistoryOpen(true);
+      return;
+    }
+    wantHeading.current = true;
     if (key === "workspace") {
       const last = recentClasses(app, probes, me.name)[0];
       go(last && app ? { name: "class", className: last, watchId: newestWatch(probes, app, last, me.name) } : { name: "home" });
@@ -235,7 +272,7 @@ export function App() {
         rail={narrow && hasRail ? { open: railOpen, onToggle: () => (railOpen ? closeLayer() : openLayer("rail")) } : null} narrow={narrow} />
       {menu && <MenuPanel app={app} me={me} current={placeOf(view)} from={here} onPlace={place} onClose={closeLayer} onSignOut={() => { setMenu(false); signOut(); }} />}
       {railOpen && <RailLayer from={here} onClose={closeLayer} />}
-      {drawer && <Drawer {...shared} tab={drawer} onTab={setDrawer} onClose={() => setDrawer(null)} onSignOut={() => { setDrawer(null); signOut(); }} who={me.name} />}
+      {historyOpen && <HistoryOverlay to={view.name === "class" ? "the code" : here} onClose={closeHistory} />}
       <p className="problem bar" role="status" aria-live="polite">{status || linkNote}</p>
       <main className="view" aria-label={pageName}>
         {view.name === "class" ? (

@@ -45,3 +45,18 @@ describe("Disconnect confirmation", () => {
     expect(dialog.getByText(/Its 3 watches stop/)).toBeTruthy();
   });
 });
+
+
+it("keeps upstream read-only disconnect controls explainable and non-interactive", () => {
+  render(<Connect
+    app="store" hasApp setApp={vi.fn()} me={{ name: "tester", write: false }}
+    apps={[{ app: "store", agents: [{ online: true, agent: "store-a", host: "machine", pid: 10 }] }]}
+    probes={[]} go={vi.fn()} setStatus={vi.fn()} refresh={vi.fn(async () => {})}
+  />);
+  const button = screen.getByRole("button", { name: "Disconnect store process 10" });
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  const reason = button.getAttribute("aria-describedby");
+  expect(reason && document.getElementById(reason)?.textContent).toContain("You can only look");
+  fireEvent.click(button);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});
