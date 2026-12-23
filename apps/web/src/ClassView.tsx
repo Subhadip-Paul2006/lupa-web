@@ -1,9 +1,13 @@
 import { FoldButton, Slim, useFold } from "./Fold";
 import { askFind } from "./Finder";
+import { fillClassesFilter } from "./Rail";
+import { useRoot } from "./classStore";
+import { Wrapped, simpleName } from "./names";
+import { shownPackage } from "./railModel";
 import { onFocus, peekFocus, takeFocus } from "./focus";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RawEvent, Run, Selection } from "@lupa/core";
-import { buildRuns, counted, drag, kind, navigate, plural, press, shortClass, state, timeLeft, title } from "@lupa/core";
+import { buildRuns, countWords, counted, countedRuns, dropRuns, rememberGone, rememberRuns, nounOf, drag, kind, navigate, plural, press, shortClass, state, timeLeft, title } from "@lupa/core";
 import { api, type AppInfo, type Me, type Method, type Outline, type Probe, type Source } from "./lupa";
 import { CodeBox, type CodeLine } from "./CodeBox";
 import { LineControl } from "./LineControl";
@@ -32,12 +36,11 @@ interface Props {
   onBackLabel?(label: string | null): void;
 }
 
-const packageOf = (className: string): string => { const at = className.lastIndexOf("."); return at > 0 ? className.slice(0, at) : ""; };
 
 export function ClassView({ app, className, watchId, me, probes, onOpen, onChanged, onStatus, onAll, onInfo, onLine, onGoHome, onBackLabel }: Props) {
   const [source, setSource] = useState<Source | null>(null);
   const [outline, setOutline] = useState<Outline | null>(null);
-  const [loaded, setLoaded] = useState<{ id: string; runs: Run[]; counts: Map<string, Map<number, number>> }>({ id: "", runs: [], counts: new Map() });
+  const [loaded, setLoaded] = useState<{ id: string; runs: Run[]; gone: boolean; counts: Map<string, Map<number, number>>; held: number; hitsThen: number }>({ id: "", runs: [], gone: false, held: 0, hitsThen: 0, counts: new Map() });
   const openIdRef = useRef("");
   const [runId, setRunId] = useState<string | null>(null);
   const [sel, setSel] = useState<Selection | null>(null);
@@ -83,14 +86,18 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onChang
   const lastWatchRef = useRef("");
   useEffect(() => {
     if (lastWatchRef.current !== (open?.id ?? "")) { lastWatchRef.current = open?.id ?? ""; followRef.current = true; shownRef.current = askedRef.current; }
-    if (!open || hits === 0) { setLoaded({ id: open?.id ?? "", runs: [], counts: new Map() }); setRunId(null); return; }
+    if (!open || hits === 0) { setLoaded({ id: open?.id ?? "", runs: [], gone: false, held: 0, hitsThen: 0, counts: new Map() }); setRunId(null); return; }
     const watchId = open.id, mine = ++askedRef.current;
     api.get<RawEvent[]>("/events?limit=1000&app=" + encodeURIComponent(app) + "&probe=" + encodeURIComponent(watchId)).then((events) => {
       // An answer for another watch, or one older than an answer already shown, is dropped; a slow answer is still used when nothing newer came back.
       if (openIdRef.current !== watchId || mine < shownRef.current) return;
       shownRef.current = mine;
       const built = buildRuns(open, events);
-      setLoaded({ id: watchId, runs: built, counts: lineCounts(built, events) });
+      // What this page visit learned about the watch is kept for the lists: its runs, or that the server no longer holds its values.
+      rememberGone(watchId, events.length === 0 && open.hits > 0);
+      const known = countedRuns({ ...open, hits: open.hits }, built.length, events.length);
+      if (known !== null) rememberRuns(watchId, known, open.hits); else dropRuns(watchId);
+      setLoaded({ id: watchId, runs: built, held: events.length, hitsThen: open.hits, gone: events.length === 0 && open.hits > 0, counts: lineCounts(built, events) });
       const newest = built[built.length - 1]?.id ?? null;
       const following = followRef.current;
       setRunId((current) => (following || !current || !built.some((r) => r.id === current) ? newest : current));
@@ -202,6 +209,15 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onChang
   const method: Method | null = sel && sel.from === sel.to
     ? (() => { const m = holder(sel.from); return m && m.end > m.line && m.end - m.line <= 60 ? m : null; })() : null;
   const index = run ? runs.indexOf(run) : -1;
+  const root = useRoot(app, className, probes);
+  const crumbParts = (() => {
+    const rel = shownPackage(className, root);
+    if (!rel) return [] as { text: string; filter: string }[];
+    const segs = rel.split(".");
+    const parts = segs.map((seg, i) => ({ text: seg, filter: (root ? root + "." : "") + segs.slice(0, i + 1).join(".") }));
+    // The first part is the application name again (app shop, package shop): it is named once.
+    return !root && parts[0]?.text === app ? parts.slice(1) : parts;
+  })();
   const fileName = source?.found && source.file ? source.file.split("/").pop() as string : shortClass(className);
   const exceptionOn = here.some((p) => p.kind === "exception" && !state(p).done);
   const openState = open ? state(open) : null;
@@ -233,13 +249,18 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onChang
   const stops = open && stopsIn(open.expiresAt) ? stopsIn(open.expiresAt, Date.now(), true) : "";
   const neverRan = Boolean(open && !run && openState?.done && openState.key === "finished" && open.hits === 0);
 
+  // Judged at the line hits the events were read at, so a run that arrives while the next answer is on its way does not flicker the words.
+  const held = open && loaded.id === open.id ? loaded.held : 0;
+  const seen = open && loaded.id === open.id ? { ...open, hits: loaded.hitsThen } : open;
+  const valuesGone = Boolean(open && open.hits > 0 && loaded.id === open.id && loaded.gone);
   let barBody: React.ReactNode = null;
   if (open && !neverRan) {
     if (!me.write && !openState?.done) barBody = <><b>You can only look, so Stop is off.</b>{" You can read what others captured. Ask an administrator for the role Can look and change watches."}</>;
     else if (openState?.done && openState.key === "problem") barBody = <><b>{openState.word === "Problem" ? title(open, true) + " in " + shortClass(className) + ": could not start." : openState.word + "."}</b>{" " + openState.text}</>;
-    else if (openState?.done) barBody = <><b>Done.</b>{" " + openState.text + (open.hits ? " " + plural(open.hits, "run") + " captured." : "")}</>;
+    else if (openState?.done && valuesGone) barBody = <><b>Done.</b>{" " + countWords(open, null) + " were counted, but the server no longer holds the values."}</>;
+    else if (openState?.done) barBody = <><b>Done.</b>{" " + (open.hits ? openState.text.replace(/\.$/, "") + ": " + countWords(open, countedRuns(seen ?? open, runs.length, held)) + "." : openState.text)}</>;
     else if (open.hits > 0 && open.kind === "exception") barBody = <><b>{"Watching every error in " + fileName + "."}</b>{" Any error thrown in this class is caught here with its values. It stops at " + (open.maxHits ?? 200).toLocaleString("en-GB") + " errors: " + open.hits.toLocaleString("en-GB") + " so far" + (newestAgo ? ", newest " + newestAgo : "") + "."}</>;
-    else if (open.hits > 0) barBody = <><b>Got values.</b>{(kind(open) === "blk" ? " Watching lines " + open.line + " to " + open.endLine + groupWords(open) + ". " + plural(open.hits, "run") + ", newest " + newestAgo + "." : " " + plural(open.hits, "run") + " so far" + (newestAgo ? ", newest " + newestAgo : "") + ". It stops at " + limit + " runs" + (stops ? " or in " + stops : "") + ".")}</>;
+    else if (open.hits > 0) barBody = <><b>Got values.</b>{(kind(open) === "blk" ? " Watching lines " + open.line + " to " + open.endLine + groupWords(open) + ". " + countWords(open, countedRuns(seen ?? open, runs.length, held)) + (newestAgo ? ", newest " + newestAgo : "") + "." : " " + countWords(open) + " so far" + (newestAgo ? ", newest " + newestAgo : "") + ". It stops at " + limit + " " + nounOf(open) + "s" + (stops ? " or in " + stops : "") + ".")}</>;
     else if (openState?.key === "waiting" && open.agents.length === 0) barBody = <><b>Waiting.</b>{" " + openState.text}</>;
     else barBody = <><b>{"Waiting for your code to run " + (open.kind === "exception" ? "in this class" : "line " + open.line) + "."}</b>{" " + (openState?.text ?? "")}</>;
   }
@@ -261,13 +282,19 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onChang
   return (
     <>
       <section className={"panel mid" + (open ? " watching" : "") + (sel ? " picking" : "")}>
-        <div className="filehead">
-          <nav className="crumbline" aria-label="Where this file is">
-            <a href="#/" onClick={(e) => { e.preventDefault(); onGoHome?.(); }}>{app}</a>
-            {packageOf(className) && <><span aria-hidden="true">/</span><a href="#/" title={"Search inside " + packageOf(className)} onClick={(e) => { e.preventDefault(); askFind(packageOf(className) + "."); }}>{packageOf(className)}</a></>}
+        <div className="filehead cvhead">
+          <nav className="crumbline" aria-label="Where this class is">
+            <a href="#/" title="Show the classes of this application in the rail" onClick={(e) => { e.preventDefault(); if (!fillClassesFilter("")) onGoHome?.(); }}>{app}</a>
+            {crumbParts.map((part) => (
+              <span key={part.filter} className="crumbpart">
+                <span aria-hidden="true">/</span>
+                <a href="#/" title={"Show the classes in " + part.filter + " in the rail"} onClick={(e) => { e.preventDefault(); if (!fillClassesFilter(part.filter)) askFind(part.filter + "."); }}>{part.text}</a>
+              </span>
+            ))}
             <span aria-hidden="true">/</span>
           </nav>
-          <span className="fname">{fileName}</span>
+          <h1 className={"fname" + (simpleName(className).length > 28 ? " long" : "")} aria-label={className}><Wrapped name={simpleName(className)} /></h1>
+          <p className="cvfull mono">{className}</p>
           {source?.found && same === true && <span className="badge" title={commitNote(true)}><svg viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2.5 7.5 5.5 10.5 11.5 3.5" /></svg><span>Same code as the running app</span></span>}
           {source?.found && same === false && <span className="badge warn"><svg viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 3.500v4.500M7 10.500v.010" /></svg><span>{commitNote(false)}</span></span>}
           {source && !source.found && <span className="badge plain">{source.connected ? "this class's source file was not found" : "source is not connected"}</span>}
@@ -317,8 +344,8 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onChang
 
       {runsFolded && <Slim which="runs" label={valuesLabel} count={open ? runs.length.toLocaleString() : undefined} onOpen={() => setRunsFolded(false)} />}
       {!runsFolded && (!open || kind(open) === "mth"
-        ? <Inspector python={python} probe={open} runs={runs} current={run} me={me} setStatus={onStatus} onPick={pick} methodName={heldBy ? bare(heldBy.name) : null} fold={fold} onClose={() => setRunsFolded(true)} />
-        : <RunsPanel probe={open} runs={runs} current={run} className={className} me={me} onPick={pick} fold={fold} counts={run ? loaded.counts.get(run.id) : undefined}
+        ? <Inspector python={python} probe={open} gone={valuesGone} runs={runs} current={run} me={me} setStatus={onStatus} onPick={pick} methodName={heldBy ? bare(heldBy.name) : null} fold={fold} onClose={() => setRunsFolded(true)} />
+        : <RunsPanel probe={open} gone={valuesGone} runs={runs} held={loaded.id === open.id ? held : undefined} heldOf={seen?.hits} current={run} className={className} me={me} onPick={pick} fold={fold} counts={run ? loaded.counts.get(run.id) : undefined}
             textOf={(n) => (source?.found ? source.lines[n - 1] : undefined)} scope={wholeMethod && wholeMethod.line === open.line && wholeMethod.end === open.endLine ? "method" : "block"} />)}
     </>
   );

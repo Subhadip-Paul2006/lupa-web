@@ -32,7 +32,7 @@ with Stack(server_port=7623, web_port=8084, demo=False) as s:
         pg.get_by_role("button", name="Copy command").click()
         pg.wait_for_timeout(300)
         copied = pg.evaluate("navigator.clipboard.readText()")
-        s.check(key in copied and copied.startswith("./lupa-agent/lupa agent --server http://127.0.0.1:7623 --key "), "Copy command gives the real key on one line: %r" % copied[:70])
+        s.check(key in copied and copied.startswith("./lupa-agent/lupa agent --server " + s.server + " --key "), "Copy command gives the real key on one line: %r" % copied[:70])
         pg.get_by_role("button", name="Show key").click()
         s.check(key in pg.inner_text(".ac-where >> nth=-1 >> pre") and pg.get_by_role("button", name="Hide key").count() == 1, "Show key shows the key")
         pg.get_by_role("button", name="Hide key").click()

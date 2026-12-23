@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Probe, Run } from "@lupa/core";
-import { asContainer, asObject, state } from "@lupa/core";
+import { asContainer, asObject, cutSentence, positionWords, state } from "@lupa/core";
 import { api, type Me } from "./lupa";
 import { ago, canon, span } from "./describe";
 import { ValueTree, unchangedLeaves, type Compare } from "./ValueTree";
@@ -46,11 +46,13 @@ export function RecordedNote({ me }: { me: Me }) {
 type Noun = "Capture" | "Run" | "Error";
 
 /** Earlier, Later and Newest, the line that says which one this is, and the sentences that say what an end means. */
-export function Stepper({ noun, index, count, run, listed, onMove, children }: {
-  noun: Noun; index: number; count: number; run: Run; listed?: number; onMove(index: number): void; children?: React.ReactNode;
+export function Stepper({ noun, index, count, run, listed, partial, onMove, children }: {
+  noun: Noun; index: number; count: number; run: Run; listed?: number; /** The one sentence that says only part of the runs can be shown. */ partial?: string; onMove(index: number): void; children?: React.ReactNode;
 }) {
   const word = noun.toLowerCase();
   const last = count - 1;
+  // `listed` is how many the server counted (captures, errors) or line hits (a block): the sentence names what was cut.
+  const cut = listed !== undefined ? cutSentence(word as "capture" | "run" | "error", count, listed) : null;
   const what = noun === "Capture" ? "A capture is one time your code went through this line." : noun === "Run" ? "A run is one time your code went through this block." : "An error is one time something was thrown in this class.";
   return (
     <div className="stepper">
@@ -61,12 +63,12 @@ export function Stepper({ noun, index, count, run, listed, onMove, children }: {
         <button type="button" className="stp" disabled={index >= last} onClick={() => onMove(index + 1)}>Later</button>
         <button type="button" className="stp" disabled={index >= last} onClick={() => onMove(last)}>Newest</button>
       </div>
-      <p className="capline"><b>{noun + " " + (index + 1).toLocaleString() + " of " + count.toLocaleString()}</b>{" "}<span className="muted">{stamp(run.time) + (run.host ? " on host " + run.host : "")}</span></p>
+      <p className="capline"><b>{positionWords(word as "capture" | "run" | "error", index, count) + (partial ? " held" : "")}</b>{" "}<span className="muted">{stamp(run.time) + (run.host ? " on host " + run.host : "")}</span></p>
       {count === 1 && <p className="note">{"There is only one " + word + " so far, so Earlier and Later are off."}</p>}
       {count > 1 && index === 0 && <p className="note">{"This is " + word + " 1, the oldest. There is nothing earlier."}</p>}
       {count > 1 && index === last && <p className="note">{"This is the newest " + word + ", so there is no later one. New ones show up here by themselves."}</p>}
-      <p className="note what">{what + " " + noun + " 1 is the oldest" + (count > 1 ? ", " + word + " " + count.toLocaleString() + " is the newest." : ".")}</p>
-      {listed !== undefined && listed > count && <p className="note">{"Only the newest " + count.toLocaleString() + " " + word + "s are listed. The server reads at most 1,000 events for a watch."}</p>}
+      <p className="note what">{what + (partial ? "" : " " + noun + " 1 is the oldest" + (count > 1 ? ", " + word + " " + count.toLocaleString() + " is the newest." : "."))}</p>
+      {(partial || cut) && <p className="note cutnote">{partial ?? cut}</p>}
       {children}
     </div>
   );
@@ -82,8 +84,20 @@ function nextDiffering(runs: Run[], index: number): { run: Run; name: string } |
   return null;
 }
 
+/** Shown in place of the values when the server answered with no events for a watch that counted hits. */
+export function GoneNote() {
+  return (
+    <div className="gonenote" role="status">
+      <p className="note"><b>The server no longer holds these values.</b></p>
+      <p className="note">It keeps a limited number of events for all watches together, so the oldest ones are dropped first.</p>
+    </div>
+  );
+}
+
 interface Props {
   probe: Probe | null;
+  /** The server holds no events for this watch although it counted hits. */
+  gone?: boolean;
   runs: Run[];
   current: Run | null;
   me: Me;
@@ -98,7 +112,7 @@ interface Props {
 }
 
 /** The Values panel of a line watch: everything the chosen capture holds, one capture at a time. */
-export function Inspector({ probe, runs, current, me, setStatus, onPick, methodName, fold, onClose, python }: Props) {
+export function Inspector({ probe, gone, runs, current, me, setStatus, onPick, methodName, fold, onClose, python }: Props) {
   const hidden = useHidden();
   const [query, setQuery] = useState("");
   const [openAll, setOpenAll] = useState<{ n: number; open: boolean } | null>(null);
@@ -138,7 +152,8 @@ export function Inspector({ probe, runs, current, me, setStatus, onPick, methodN
             {probe.when && <div className="reason"><b>You set a condition and it has not been true</b><span>{"The condition is " + probe.when + ". Press Stop, then watch again without the condition."}</span></div>}
             <p className="note">{"If nothing runs it for " + span(length) + ", the watch ends by itself."}</p>
           </>
-        ) : probe.hits > 0 && !s.done
+        ) : gone ? <GoneNote />
+        : probe.hits > 0 && !s.done
           ? <p className="note">Loading what the watch captured…</p>
           : <p className="note">{s.done && probe.hits === 0 ? "Nothing to show. " + s.text : s.text}</p>}
         <HiddenNote /><RecordedNote me={me} />
