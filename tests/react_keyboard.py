@@ -7,8 +7,8 @@ BUILD = os.path.abspath(sys.argv[1])
 JAR = os.environ.get("LUPA_JAR", BUILD + "/lupa-server.jar")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOKEN = "admintoken_0123456789"
-SERVER_PORT = 20000 + os.getpid() % 10000
-WEB_PORT = SERVER_PORT + 10000
+SERVER_PORT = int(os.environ.get("LUPA_TEST_SERVER", 20000 + os.getpid() % 10000))
+WEB_PORT = int(os.environ.get("LUPA_TEST_WEB", SERVER_PORT + 10000))
 SOURCES = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else BUILD + "/../../lupa-examples/plain-demo/src"
 data = tempfile.mkdtemp(prefix="lupa-react-")
 pids = []
@@ -34,7 +34,7 @@ try:
     spawn(["java", "-jar", JAR, "--port", str(SERVER_PORT), "--data", data, "--user", "admin:" + TOKEN, "--sources", SOURCES, "--allow-origin", "http://127.0.0.1:%d" % WEB_PORT])
     demo = spawn(["java", "-cp", BUILD + "/demo", "demo.DemoApp"])
     env = dict(os.environ, LUPA_SERVER="http://127.0.0.1:9")   # the page is NOT proxied: every call is cross-origin
-    spawn(["npx", "vite", "--host", "127.0.0.1", "--port", str(WEB_PORT), "--strictPort"], cwd=ROOT + "/apps/web", env=env)
+    spawn(["npx", "vite", "--bypass-lock", "--host", "127.0.0.1", "--port", str(WEB_PORT), "--strictPort"], cwd=ROOT + "/apps/web", env=env)
     time.sleep(6)
     found = call("/discover")
     mine = [x for x in found["processes"] if x["pid"] == demo.pid]
@@ -106,19 +106,24 @@ try:
         check(pg.evaluate("document.activeElement.placeholder || ''").endswith("e.g. x == 0") and pg.locator(".crow.sel").count() == 1, "Enter on a line selects it and moves focus to the watch bar")
         pg.keyboard.press("Enter")
         pg.wait_for_timeout(1500)
-        rows = pg.locator(".rail .wrow")
+        rows = pg.locator(".rail .rt-row")
         check(rows.count() >= 2, "two watches are listed in the rail: %d" % rows.count())
         for i in range(rows.count()):
             rows.nth(i).click(); pg.wait_for_timeout(600)
+        rows.nth(0).click(); pg.wait_for_timeout(600)   # the first row is the watch that is still running; the other could not start and is listed too
         pg.wait_for_timeout(1500)
         check(pg.locator(".codebox").count() == 1, "page still shows the code after switching watches")
-        check("Your watches" in pg.inner_text(".rail") and "Classes in demo" in pg.inner_text(".rail") and pg.locator(".rail button:text-is('Stop')").count() == 0, "rail has Your watches (no Stop buttons) and Classes in demo")
-        check(pg.locator(".rail .treerow.method").count() >= 1 and "watch" in pg.inner_text(".rail .classtree"), "the class tree lists the methods with their watch counts: " + pg.inner_text(".rail .classtree").replace("\n", " | ")[:100])
-        check("Got values." in pg.inner_text(".rail .railwatches") or "Waiting for your code to run." in pg.inner_text(".rail .railwatches"), "watch rows say how the watch is doing in words")
-        check(pg.locator(".crumbline").count() == 1 and pg.inner_text(".crumbline").replace("\n", "").replace(" ", "").startswith("demo/demo/"), "breadcrumb app / package / file above the name: " + pg.inner_text(".crumbline").replace("\n", " "))
-        n0 = pg.locator(".rail .wrow").count()
+        check("Your watches" in pg.inner_text(".rail") and pg.locator(".rail [role=tab]").count() == 2 and pg.locator(".rail button:text-is('Stop')").count() == 0, "rail has Your watches in two tabs (no Stop buttons)")
+        check(pg.locator(".rail .rt-head").count() >= 1 and pg.locator(".rail .rt-row").count() >= 2, "watches are grouped under a class header")
+        import re as _re
+        check(_re.search(r"Waiting for your code|Newest|captures|runs", pg.inner_text(".rail .rail-panel")) is not None, "watch rows say how the watch is doing in words: " + pg.inner_text(".rail .rail-panel").replace("\n", " | ")[:100])
+        pg.click("#railtab-classes"); pg.wait_for_selector(".rail .rt-cls", timeout=10000)
+        check("Classes in demo" in pg.inner_text(".rail") and pg.locator(".rail .rt-cls").count() >= 1 and pg.locator(".rail .rt-cls .rc-count").count() >= 1, "Classes tab lists the classes with their watch counts: " + pg.inner_text(".rail .rail-panel").replace("\n", " | ")[:100])
+        pg.click("#railtab-watches"); pg.wait_for_selector(".rail .rt-row")
+        check(pg.locator(".crumbline").count() == 1 and pg.inner_text(".crumbline").replace("\n", "").replace(" ", "").startswith("demo/") and pg.inner_text(".cvhead h1") == "OrderService" and "demo.OrderService" in pg.inner_text(".cvfull"), "breadcrumb, class name and the full dotted name above the code: " + pg.inner_text(".cvhead").replace("\n", " | ")[:100])
+        n0 = pg.locator(".rail .rt-row").count()
         pg.click(".watchbar button:has-text('Stop this watch')")
-        pg.wait_for_function("document.querySelectorAll('.rail .wrow').length < %d" % n0, timeout=10000)
+        pg.wait_for_function("document.querySelectorAll('.rail .rt-row').length < %d" % n0, timeout=10000)
         check(True, "Stop this watch stops the open watch: the rail has one watch less")
         check(pg.locator(".badge").count() >= 1, "source note over the code: " + (pg.inner_text(".badge").strip()[:60] if pg.locator(".badge").count() else ""))
         check(not errors, "no console or page errors %s" % errors[:3])

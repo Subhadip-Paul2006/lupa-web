@@ -218,9 +218,9 @@ export function Settings(props: Shared) {
         <Appearance />
         {tab === "people"
           ? (admin ? <People me={me} appNames={apps.map((item) => item.app)} people={people} reload={load} />
-            : <section className="ac-card setpart"><h2>People</h2><p className="st-lead">Everyone who can sign in here with a name and a password.</p><div className="ac-none">Only someone who can see and change every application manages people.</div></section>)
+            : <section className="ac-card setpart"><h2>People</h2><p className="st-lead">Everyone who can sign in here with a name and a password.</p><div className="ac-none dashed">Only someone who can see and change every application manages people.</div></section>)
           : tab === "account" ? <Account name={me.name} />
-          : <SettingsMasking admin={admin} rules={rules} failure={failure} onRules={setRules} />}
+          : <SettingsMasking admin={admin} write={me.write} rules={rules} failure={failure} onRules={setRules} />}
       </div>
     </div>
   );

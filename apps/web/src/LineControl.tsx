@@ -1,8 +1,9 @@
 import { useRef } from "react";
 import type { Selection } from "@lupa/core";
 import type { Method, Probe } from "./lupa";
-import { counted, plural } from "@lupa/core";
+import { countWords } from "@lupa/core";
 import { ago } from "./describe";
+import { OffButton } from "./ReadOnly";
 
 interface Props {
   sel: Selection;
@@ -21,6 +22,20 @@ export function LineControl({ sel, python, write, method, inputRef, onWhen, onSt
   const block = sel.to > sel.from;
   const local = useRef<HTMLInputElement | null>(null);
   const field = inputRef ?? local;
+  if (!write) {
+    // A person who can only look clicked a line: say so in words (Data-Read-only). The start button stays, drawn off.
+    const reason = "Starting a watch needs the role Can look and change watches. Ask an administrator.";
+    return (
+      <div className="linectl lookonly" role="status" aria-label="You can only look">
+        <b className="linehead">You can only look</b>
+        <span className="linehead2">{reason}</span>
+        <div className="linebtns">
+          <OffButton reason={reason}>{block ? "Watch lines " + sel.from + " to " + sel.to : "Watch line " + sel.from + " only"}</OffButton>
+          <button type="button" className="small" onClick={onCancel}>Cancel (Esc)</button>
+        </div>
+      </div>
+    );
+  }
   if (block && sel.to - sel.from > 60) {
     const around = Math.max(1, sel.from + Math.floor((sel.to - sel.from) / 2) - 30);
     return (
@@ -50,7 +65,7 @@ export function LineControl({ sel, python, write, method, inputRef, onWhen, onSt
     return (
       <div className="linectl">
         <b className="linehead">{"You already watch " + (block ? "lines " + sel.from + " to " + sel.to : "line " + sel.from) + "."}</b>
-        <span className="linehead2">{"It started " + (existing.createdAt ? ago(existing.createdAt, Date.now(), true) : "a while ago") + " and has " + (block ? counted(existing) : plural(existing.hits, "run")) + "."}</span>
+        <span className="linehead2">{"It started " + (existing.createdAt ? ago(existing.createdAt, Date.now(), true) : "a while ago") + " and has " + countWords(existing) + "."}</span>
         <div className="linebtns">
           <button type="button" className="primary small" onClick={() => onOpenExisting?.(existing)}>Open that watch</button>
           <button type="button" className="small" onClick={onCancel}>Cancel (Esc)</button>
@@ -78,7 +93,6 @@ export function LineControl({ sel, python, write, method, inputRef, onWhen, onSt
         )}
         <button type="button" className="small" onClick={onCancel}>Cancel (Esc)</button>
       </div>
-      {!write && <p className="hint">You can only look, so there are no Watch buttons.</p>}
     </div>
   );
 }

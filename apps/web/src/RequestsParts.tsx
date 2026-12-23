@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ago as since } from "./describe";
 import { api } from "./lupa";
 import { PageTitle } from "./Shell";
+import { OffControl } from "./ListBits";
 import type { C, Req } from "./RequestsState";
 
 function plainNote(note: string | undefined): string {
@@ -161,11 +162,13 @@ export function SendCard({ c, request }: { c: C; request: Req }) {
           <label className="rq-field"><span>Test environment</span>
             <span className="rq-pickrow">
               <TargetPicker c={c} />
-              <button type="button" className={c.me.write ? "primary" : "dashed"} disabled={c.busy || !c.me.write} onClick={() => c.sendAgain(request, false)}>{c.busy ? "Sending..." : "Send again"}</button>
+              {c.me.write
+                ? <button type="button" className="primary" disabled={c.busy} onClick={() => c.sendAgain(request, false)}>{c.busy ? "Sending..." : "Send again"}</button>
+                : <OffControl label="Replay this request, off" describedBy="rq-send-why" onPress={() => document.getElementById("rq-send-why")?.scrollIntoView({ block: "nearest" })}><span>Replay this request</span></OffControl>}
             </span>
           </label>
           <p className="rq-p">A request is only ever sent to a place on the list below.</p>
-          {!c.me.write && <p className="rq-lookline" role="status">{"You can only look, so Send again is off. " + LOOK_TEXT}</p>}
+          {!c.me.write && <p className="rq-lookline" id="rq-send-why" role="status">{"You can only look, so Replay is off. " + LOOK_TEXT}</p>}
         </>
       )}
       {c.error && <div className="rq-error" role="alert">{c.error}</div>}
@@ -347,6 +350,7 @@ export function StoragePage({ c, info }: { c: C; info: Req }) {
         <div className="rq-limit"><span>Store at most</span><Num value={limit} label="Requests stored per minute" min={1} max={10000} onChange={setLimit} disabled={!write} /><span>requests a minute from this application; the rest are counted and dropped. (1 to 10,000)</span></div>
         <div className="rq-limit"><span>Slow from</span><Num value={slow} label="Slow from milliseconds" min={1} max={600000} onChange={setSlow} disabled={!write} /><span>ms (1 to 600,000)</span></div>
         <div className="rq-limit"><span>Use at most</span><Num value={space} label="Megabytes this application may use" min={1} max={102400} onChange={setSpace} disabled={!write} /><span>{"MB, " + Math.round((info.usedKb || 0) / 1024 * 10) / 10 + " MB used (1 to 102,400)"}</span></div>
+        <p className="rq-p">Per-app retention days <span className="rq-pill info">Later</span></p>
         {off && <p className="rq-lookline">{off}</p>}
         <div className="rq-actions">
           <button type="button" className={write ? "primary" : "dashed"} disabled={!write || busy === "mine" || !mineOk}

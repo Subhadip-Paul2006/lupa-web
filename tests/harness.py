@@ -22,7 +22,14 @@ READER = "readertoken_0123456789"
 
 
 class Stack:
+    _made = 0
+
     def __init__(self, server_port, web_port, demo=True, extra_server_args=(), password_account=False):
+        # LUPA_TEST_SERVER and LUPA_TEST_WEB give the first ports; each stack of one run takes the next pair.
+        if "LUPA_TEST_SERVER" in os.environ and "LUPA_TEST_WEB" in os.environ:
+            server_port = int(os.environ["LUPA_TEST_SERVER"]) + Stack._made
+            web_port = int(os.environ["LUPA_TEST_WEB"]) + Stack._made
+            Stack._made += 1
         self.sp, self.wp, self.demo, self.extra = server_port, web_port, demo, list(extra_server_args)
         self.password_account = password_account
         self.server = "http://127.0.0.1:%d" % server_port
@@ -60,7 +67,7 @@ class Stack:
                          "--allow-origin", "http://127.0.0.1:%d" % self.wp] + self.extra, stdout=startup)
         if self.demo:
             self.demo_proc = self._spawn(["java", "-cp", BUILD + "/demo", "demo.DemoApp"])
-        self._spawn(["npx", "vite", "--host", "127.0.0.1", "--port", str(self.wp), "--strictPort", "--bypass-lock"], cwd=ROOT + "/apps/web",
+        self._spawn(["npx", "vite", "--bypass-lock", "--host", "127.0.0.1", "--port", str(self.wp), "--strictPort"], cwd=ROOT + "/apps/web",
                     env=dict(os.environ, LUPA_SERVER="http://127.0.0.1:9"))
         time.sleep(6)
         if self.password_account:
