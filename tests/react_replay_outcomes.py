@@ -57,7 +57,7 @@ def main():
                     "url": "http://127.0.0.1:%d" % target.server_port, "testEnvironment": True,
                 })
                 page.goto(s.web + "#/requests", wait_until="domcontentloaded")
-                page.locator(".rq-row", has_text="/still-wrong").click()
+                page.get_by_role("row").filter(has_text="/still-wrong").click()
                 page.get_by_role("button", name="Send this request again").click()
                 check = page.get_by_role("region", name="Check a fix against real failures")
                 check.get_by_role("button", name="Check", exact=True).click()

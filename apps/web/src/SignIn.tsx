@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { serverBase, setToken, url } from "./lupa";
+import { native, serverBase, setToken, url } from "./lupa";
 import { Logo } from "./Logo";
 
 /** Which field a failed sign-in is about. The server's own words are shown under that field. */
@@ -30,7 +30,7 @@ export function SignIn({ onToken, message }: { onToken: (token: string) => void;
   const [problem, setProblem] = useState<{ field: Field; text: string } | null>(null);
   const [signing, setSigning] = useState<null | "password" | "token">(null);
   const [server, setServer] = useState(serverBase());
-  const [needAddress, setNeedAddress] = useState(() => serverBase() !== "");   // true once the address must be asked for: the page is not served by a Lupa server, or the server did not answer. It stays true so the field does not vanish while it is typed in.
+  const [needAddress, setNeedAddress] = useState(() => serverBase() !== "" || native());   // true once the address must be asked for: lupa.server is set, the app is native, or the server did not answer; on a normal same-origin load it never shows. It stays true so the field does not vanish while it is typed in.
   const [reached, setReached] = useState(true);
   const [asked, setAsked] = useState(false);   // the server has answered (or not) whether it has an account: until then only the logo is drawn, so the heading does not change under the person
   const setup = firstAccount && !wantsSignIn;

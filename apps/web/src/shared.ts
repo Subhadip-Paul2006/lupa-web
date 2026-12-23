@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+import { knownVersion, onKnown } from "@lupa/core";
 import type { Probe, View } from "@lupa/core";
 import type { AppInfo, Me } from "./lupa";
 
@@ -17,3 +19,6 @@ export interface Shared {
   /** Reads the applications and watches again. */
   refresh(): Promise<void>;
 }
+
+/** Changes when a page visit learns a run count or that values are gone, so lists that show them draw again. */
+export const useKnown = (): number => useSyncExternalStore(onKnown, knownVersion);

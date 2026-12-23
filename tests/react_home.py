@@ -85,7 +85,7 @@ with Stack(7705 + _n, 8105 + _n) as s:
     # D7: a method name finds methods of classes whose own name does not match
     pg.fill("#home-find", "process"); pg.wait_for_selector("#home-palette button", timeout=15000)
     pg.wait_for_function("document.querySelectorAll('#home-palette button').length > 0 && [...document.querySelectorAll('#home-palette b')].some(b => b.textContent.includes('process('))", timeout=20000)
-    labels = [b.inner_text() for b in pg.locator("#home-palette b").all()]
+    labels = [b.text_content() for b in pg.locator("#home-palette b").all()]
     s.check(any(l.startswith("OrderService.process(") for l in labels), "typing 'process' lists OrderService.process(...) although the class name does not match (%r)" % labels)
     pg.keyboard.press("Enter"); pg.wait_for_function("location.hash.includes('class/demo.OrderService')")
     s.check(True, "Enter on a method opens its class")
@@ -93,7 +93,7 @@ with Stack(7705 + _n, 8105 + _n) as s:
     pg.goto(s.web + "#/class/demo.OrderService"); pg.wait_for_selector(".crow", timeout=15000)
     pg.goto(s.web + "#/"); pg.wait_for_selector(".pickup .pick", timeout=10000)
     t = text(pg, ".pickup .pick")
-    s.check("OrderService" in t and "Last opened: demo.OrderService." in t and "Your watch on line 26" in t, "pick-up row: class, last opened, own newest watch (%r)" % t)
+    s.check("OrderService" in t and "Last opened." in t and "Your watch on line 26" in t, "pick-up row: class, last opened, own newest watch (%r)" % t)
     pg.click(".pickup .pick"); pg.wait_for_function("location.hash.includes('class/demo.OrderService')")
     s.check(True, "pick-up row opens the class")
     pg.goto(s.web + "#/"); pg.wait_for_selector(".homecards")

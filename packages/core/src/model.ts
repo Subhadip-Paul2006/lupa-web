@@ -84,6 +84,10 @@ const apart = (a: string, b: string): number => Math.abs(new Date(a).getTime() -
 export function buildRuns(probe: Probe, events: RawEvent[]): Run[] {
   const list: Run[] = [];
   let last: Run | null = null;
+  // The first line of a block that reports: the lowest line of any event (lambda bodies are not a start).
+  const startLine = probe.kind !== "exception" && probe.endLine > probe.line
+    ? Math.min(...events.filter((e) => !e.location.includes(".lambda:")).map((e) => lineOf(e.location)).filter((n) => n > 0), Infinity)
+    : 0;
   for (const event of events) {
     const id = event.time + "|" + event.agent + "|" + event.location;
     if (probe.kind === "exception") {
@@ -104,7 +108,9 @@ export function buildRuns(probe: Probe, events: RawEvent[]): Run[] {
         last.frames[last.frames.length - 1].lambdaCalled = true;
         continue;
       }
-      if (last && last.agent === event.agent && frame.line > last.frames[last.frames.length - 1].line && apart(event.time, last.time) < 2000) {
+      // A run is one entry into the block. A line that is passed again inside the run (a loop) stays in the same run;
+      // a new run begins when the first line of the block reports again, or after a pause, or from another agent.
+      if (last && last.agent === event.agent && apart(event.time, last.time) < 2000 && frame.line !== startLine) {
         last.frames.push(frame);
         last.time = event.time;
         continue;
@@ -126,7 +132,8 @@ export function buildRuns(probe: Probe, events: RawEvent[]): Run[] {
  */
 export function study(run: Run): void {
   run.path = run.frames.map((frame) => frame.line);
-  run.key = run.path.join(",");
+  // A loop passes a line more than once; the way through the block is the same however many times it went round.
+  run.key = run.path.filter((n, i) => i === 0 || n !== run.path![i - 1]).join(",");
   run.changes = new Map();
   const history = new Map<string, { line: number; value: string }[]>();
   for (let i = 1; i < run.frames.length; i++) {

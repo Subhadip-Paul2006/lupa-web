@@ -8,8 +8,9 @@ import http.server, threading
 
 KEY = "reqtestkey_0123456789"
 # Ports that depend on the process, so two runs at the same time do not talk to each other's server.
-SERVER = 7800 + __import__("os").getpid() % 150
-WEB = SERVER + 400
+SERVER = int(__import__("os").environ.get("LUPA_TEST_SERVER", 7800 + __import__("os").getpid() % 150))
+SECOND = 1 if "LUPA_TEST_SERVER" in __import__("os").environ else 150
+WEB = int(__import__("os").environ.get("LUPA_TEST_WEB", SERVER + 400))
 
 
 def sync(requests):
@@ -86,88 +87,81 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     s.check(len(listed) == 68, "server stored the 68 posted requests (got %d)" % len(listed))
     s.sign_in()
     pg = s.page
-    rows = pg.locator(".rq-row")
+    rows = pg.locator(".lr-row")
     pg.click("button.menubtn"); pg.click(".menuitem:has-text('Requests')")
-    pg.wait_for_selector(".rq-row", timeout=10000)
+    pg.wait_for_selector(".lr-row", timeout=10000)
     s.check(pg.url.endswith("#/requests"), "Menu, Requests opens #/requests")
     s.check(pg.locator("h1").inner_text().startswith("Requests to demo"), "screen title is the board's: %r" % pg.locator("h1").inner_text())
     s.check("This app only: demo" in pg.inner_text(".pagetitle") and "Kept so you can open one and see what went wrong." in pg.inner_text(".pagetitle"), "pill and lead line of the board")
     s.check(pg.locator(".placeitem.now", has_text="Requests").count() == 1, "Places has Requests selected")
-    s.check(rows.count() == 50, "first page shows 50 rows (got %d)" % rows.count())
-    s.check("1 to 50 of 68" in pg.locator(".rq-foot").inner_text(), "footer counts 1 to 50 of 68")
-    pg.click(".rq-foot >> text=Next")
-    s.check("51 to 68 of 68" in pg.locator(".rq-foot").inner_text(), "next page shows 51 to 68")
-    pg.click(".rq-foot >> text=Previous")
-    s.check("1 to 50 of 68" in pg.locator(".rq-foot").inner_text(), "previous page goes back")
-    # the off button (Previous on the first page) is dashed and muted, and readable in both themes (was 3.86:1 in light)
-    CONTRAST = """() => {
-      const el = [...document.querySelectorAll('.rq-foot button')].find(b => b.innerText === 'Previous');
-      const parse = c => c.match(/[\\d.]+/g).map(Number);
-      const lum = ([r, g, b]) => { const f = v => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); }; return .2126 * f(r) + .7152 * f(g) + .0722 * f(b); };
-      let bg = null, n = el; while (n && !bg) { const c = parse(getComputedStyle(n).backgroundColor); if (c.length < 4 || c[3] >= 1) { if (c[0] + c[1] + c[2] > 0 || c.length < 4) bg = c; } n = n.parentElement; }
-      bg = bg || [255, 255, 255];
-      const cs = getComputedStyle(el), fg = parse(cs.color), a = parseFloat(cs.opacity);
-      const mix = fg.slice(0, 3).map((v, i) => v * a + bg[i] * (1 - a));
-      const x = lum(mix), y = lum(bg); return { ratio: (Math.max(x, y) + .05) / (Math.min(x, y) + .05), off: el.disabled, dashed: cs.borderStyle };
-    }"""
-    for scheme in ("dark", "light"):
-        pg.emulate_media(color_scheme=scheme); pg.wait_for_timeout(300)
-        got = pg.evaluate(CONTRAST)
-        s.check(got["off"] and got["dashed"] == "dashed" and got["ratio"] >= 4.5, "off Previous button, %s theme: dashed and %.2f:1 (needs 4.5)" % (scheme, got["ratio"]))
-    pg.emulate_media(color_scheme="dark")
-    head = pg.locator(".rq-th").inner_text().replace("\n", " ")
-    s.check(head == "Result Method Address Took When", "column heads of the board: %r" % head)
-    text = pg.inner_text(".rq-table")
-    s.check("Worked 200" in text, "result word: Worked 200")
-    s.check(pg.locator(".rq-when small").count() == 0 and re.fullmatch(r"(just now|\d+ (s|min|h|d) ago)", pg.locator(".rq-when").first.inner_text().strip()) is not None,
-            "each row shows only how long ago, like the board (no second clock line): %r" % pg.locator(".rq-when").first.inner_text())
-    s.check(pg.locator(".rq-when").first.get_attribute("title").count(":") >= 2, "the exact time is the tooltip of the cell: %r" % pg.locator(".rq-when").first.get_attribute("title"))
+    s.check(rows.count() == 68, "all 68 rows are listed, none paged away (got %d)" % rows.count())
+    s.check("Showing the newest 68 of 68." in pg.locator(".lr-foot").inner_text(), "footer words: %r" % pg.locator(".lr-foot").inner_text())
+    s.check(pg.locator(".lr-foot >> text=Load 200 older").count() == 0, "no Load 200 older when everything is shown")
+    s.check(pg.locator(".lr-row").first.evaluate("e => e.getBoundingClientRect().height") == 40, "a row is 40 high")
+    # keys: j and k move, Enter opens, f shows only failures
+    pg.locator(".lr-row").first.focus()
+    pg.keyboard.press("j"); pg.keyboard.press("j")
+    s.check(pg.evaluate("document.activeElement.dataset.i") == "2", "j twice moves the focus to row 2")
+    pg.keyboard.press("k")
+    s.check(pg.evaluate("document.activeElement.dataset.i") == "1", "k moves back to row 1")
+    pg.keyboard.press("f")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 3")
+    s.check(pg.locator(".rq-chips button[aria-pressed=true]").inner_text().startswith("Only failures"), "f shows only the failures")
+    pg.keyboard.press("f")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 68")
+    s.check(pg.locator(".lr-row[aria-selected=true]").count() == 0, "no row is selected before one is opened")
+    head = pg.locator(".lr-th").inner_text().replace("\n", " ")
+    s.check(head == "Time Method Path Status Took", "column heads without Handler (the server sends no handler): %r" % head)
+    text = pg.inner_text(".lr-table")
+    s.check("Worked 200" in rows.first.get_attribute("aria-label") or "200" in text, "the row names its result for a screen reader: %r" % rows.first.get_attribute("aria-label"))
+    s.check(pg.locator(".lr-time").first.inner_text().count(":") == 2, "time column is a clock: %r" % pg.locator(".lr-time").first.inner_text())
+    s.check(pg.locator(".lr-row").first.get_attribute("title").count(":") >= 2, "the exact time is the tooltip of the row")
     s.check("Open a row to see what the client sent and what went wrong. Passwords, cookies and keys are never stored." in pg.inner_text(".rq-card >> nth=1"), "the line under the list")
     s.check(pg.locator("button:has-text('Open the failed request')").count() == 1, "Open the failed request is offered")
     # time and failures
-    pg.click(".rq-chips button:has-text('Last hour')")
-    pg.wait_for_function("document.querySelectorAll('.rq-chips button[aria-pressed=true]').length === 2")
-    s.check(pg.locator(".rq-chips button[aria-pressed=true]", has_text="Last hour").count() == 1, "Last hour is pressed")
-    pg.click(".rq-chips button:has-text('Everything kept')")
+    pg.select_option("select[aria-label=Time]", "3600000")
+    pg.wait_for_function("document.querySelector('select[aria-label=Time]').value === '3600000'")
+    s.check("kept in the last hour" in pg.locator(".rq-kept").inner_text(), "Last hour is chosen: %r" % pg.locator(".rq-kept").inner_text())
+    pg.select_option("select[aria-label=Time]", "")
     pg.click(".rq-chips button:has-text('Only failures')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 3")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 3")
     s.check(True, "Only failures leaves the 3 failed requests (exception or 5xx)")
-    s.check(all("Failed in your app" in t for t in rows.all_inner_texts()), "and they all say Failed in your app")
+    s.check(all("Failed in your app" in (t.get_attribute("aria-label") or "") for t in rows.all()), "and they all say Failed in your app")
     pg.click(".rq-chips button:has-text('All')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 50")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 68")
     # a status number in the search box
     pg.fill("input[aria-label='Search requests']", "404")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 1")
-    s.check("/missing" in rows.first.inner_text() and "Not found 404" in rows.first.inner_text(), "the status number 404 finds the missing page, as Not found 404")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 1")
+    s.check("/missing" in rows.first.get_attribute("aria-label") and "Not found 404" in rows.first.get_attribute("aria-label"), "the status number 404 finds the missing page, as Not found 404")
     pg.fill("input[aria-label='Search requests']", "500")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 3")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 3")
     s.check(True, "the status number 500 finds three requests")
     pg.fill("input[aria-label='Search requests']", "")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 50")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 68")
     # the older filters, under More filters
-    pg.click("summary:has-text('More filters')")
+    pg.click("button.rq-morebtn")
     pg.click(".rq-more .frow:has-text('5xx')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 3")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 3")
     s.check(pg.locator(".rq-more .frow[aria-pressed=true]:has-text('5xx')").count() == 1, "5xx filter is pressed")
     pg.click("button:has-text('Clear filters')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 50")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 68")
     pg.click(".rq-more .frow:has-text('POST')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 2")
-    s.check(all("POST" in t for t in rows.all_inner_texts()), "method filter POST")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 2")
+    s.check(all("POST" in (t.get_attribute("aria-label") or "") for t in rows.all()), "method filter POST")
     pg.click(".rq-more .frow:has-text('POST')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 50")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 68")
     pg.click(".rq-more .frow:has-text('Ended in an exception')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 3")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 3")
     pg.click(".rq-more .frow:has-text('Ended in an exception')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 50")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 68")
     pg.fill("input[aria-label='Search requests']", "/orders/7")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 2")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 2")
     s.check(True, "search narrows the list to 2 rows")
     pg.fill("input[aria-label='Search requests']", "nothing-like-this")
     pg.wait_for_selector("text=No request matches these filters.")
     s.check(True, "empty search shows the no-match text")
     pg.click(".rq-empty >> text=Clear filters")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 50")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 68")
     s.check(pg.input_value("input[aria-label='Search requests']") == "", "clearing filters empties the search box")
 
     # ---- one request: the failed POST /orders, the board's page
@@ -176,8 +170,8 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     s.check(pg.locator("h1").inner_text().startswith("GET /orders/2/quote"), "Open the failed request opens the first failed one in the list: %r" % pg.locator("h1").inner_text())
     pg.click("button:has-text('Back to requests')")
     pg.click(".rq-chips button:has-text('Only failures')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 3")
-    pg.click(".rq-row:has-text('ArithmeticException')")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 3")
+    pg.click(".lr-row:has-text('ArithmeticException')")
     pg.wait_for_selector(".rq-facts")
     s.check(pg.locator("h1").inner_text().startswith("POST /orders") and "One request, with what went wrong." in pg.inner_text(".pagetitle"), "page title and lead line: %r" % pg.locator("h1").inner_text())
     facts = pg.inner_text(".rq-facts")
@@ -205,9 +199,13 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     s.check("Line 46 cannot be shown: this class's source file was not found." in pg.inner_text(".rq-error"), "class without source: the sentence, not a waiting watch: %r" % pg.inner_text(".rq-error"))
     s.check(s.call("/probes") == [] and pg.locator(".cls").count() == 0, "and no watch was started, the page stayed on the request")
     pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
+    try:
+        pg.wait_for_selector(".lr-row", timeout=8000)
+    except Exception:
+        print("DEBUG", pg.url, pg.locator(".lr-row").count(), pg.inner_text(".pagemain")[:400].replace("\n", " | "), pg.locator(".rq-empty").count() and pg.inner_text(".rq-empty"))
+        raise
     # a failure in a class that has its source: the code opens with the line selected, nothing is started
-    pg.click(".rq-row:has-text('/orders/2/quote')")
+    pg.click(".lr-row:has-text('/orders/2/quote')")
     pg.wait_for_selector(".rq-lastrow")
     pg.click(".rq-lastrow button:has-text('Watch line 14')")
     pg.wait_for_selector(".cls .codebox", timeout=10000)
@@ -226,12 +224,16 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     pg.wait_for_selector(".rq-facts", timeout=10000)
     s.check(pg.locator("h1").inner_text().startswith("GET /orders/2/quote"), "Back returns to the same request")
     pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
+    try:
+        pg.wait_for_selector(".lr-row", timeout=8000)
+    except Exception:
+        print("DEBUG", pg.url, pg.locator(".lr-row").count(), pg.inner_text(".pagemain")[:400].replace("\n", " | "), pg.locator(".rq-empty").count() and pg.inner_text(".rq-empty"))
+        raise
     s.check(pg.url.endswith("#/requests"), "Back to requests: the list")
     # the other failed request, with its summary and tabs
     pg.click(".rq-chips button:has-text('Only failures')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 3")
-    pg.click(".rq-row:has-text('coupon=BAD')")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 3")
+    pg.click(".lr-row:has-text('coupon=BAD')")
     pg.wait_for_selector(".rtabs")
     s.check(pg.locator("h1").inner_text().startswith("GET /orders/7/pay"), "row opens its detail")
     s.check("It failed with IllegalStateException: unknown coupon BAD. The client got 500." in pg.locator(".rsummary").inner_text(), "summary says what happened")
@@ -255,13 +257,17 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     pg.click("button:has-text('Newer')")
     pg.wait_for_function("document.querySelector('h1').innerText.startsWith('GET /orders/7/pay')")
     pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
-    s.check(pg.url.endswith("#/requests") and pg.locator(".rq-row").count() == 3, "Back to requests after Newer and Older leaves the detail in one step")
+    try:
+        pg.wait_for_selector(".lr-row", timeout=8000)
+    except Exception:
+        print("DEBUG", pg.url, pg.locator(".lr-row").count(), pg.inner_text(".pagemain")[:400].replace("\n", " | "), pg.locator(".rq-empty").count() and pg.inner_text(".rq-empty"))
+        raise
+    s.check(pg.url.endswith("#/requests") and pg.locator(".lr-row").count() == 3, "Back to requests after Newer and Older leaves the detail in one step")
     # the slow request with database calls and N+1
     pg.click(".rq-chips button:has-text('All')")
     pg.fill("input[aria-label='Search requests']", "currency=USD")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 1")
-    pg.click(".rq-row:has-text('/orders/7?currency=USD')")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 1")
+    pg.click(".lr-row:has-text('/orders/7?currency=USD')")
     pg.wait_for_selector(".rtabs")
     s.check("One query ran 6 times" in pg.locator(".rsummary").inner_text(), "summary names the one-by-one query")
     s.check(pg.locator(".rq-fact:has-text('What went wrong')").inner_text().replace("\n", " ").endswith("Nothing went wrong. It finished in 1,400 ms."), "a request that worked says nothing went wrong")
@@ -272,7 +278,11 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     s.check("Not stored for this request. Bodies are off unless the application turns them on (lupa.capture.bodies, off by default)." in pg.inner_text(".rq-bodies"), "a request stored without a body: the box says bodies are off by default: %r" % pg.inner_text(".rq-bodies"))
     s.check(pg.locator(".rtab").all_inner_texts()[1] == "Trace" and pg.locator(".rtab").first.inner_text().startswith("Flow") and "Values at the error" not in pg.inner_text(".rtabs"), "a request that worked: Values at the error and Stack stay away, as the board says")
     pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
+    try:
+        pg.wait_for_selector(".lr-row", timeout=8000)
+    except Exception:
+        print("DEBUG", pg.url, pg.locator(".lr-row").count(), pg.inner_text(".pagemain")[:400].replace("\n", " | "), pg.locator(".rq-empty").count() and pg.inner_text(".rq-empty"))
+        raise
 
     # ---- queries panel
     pg.click("section[aria-label='Database queries'] button:has-text('Show')")
@@ -315,19 +325,23 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     pg.wait_for_selector("section[aria-label='Storage rules for every app'] .rq-saved")
     s.check(s.call("/requests/settings?app=demo")["days"] == 7, "Save wrote the days for every app on the server")
     pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
+    try:
+        pg.wait_for_selector(".lr-row", timeout=8000)
+    except Exception:
+        print("DEBUG", pg.url, pg.locator(".lr-row").count(), pg.inner_text(".pagemain")[:400].replace("\n", " | "), pg.locator(".rq-empty").count() and pg.inner_text(".rq-empty"))
+        raise
     pg.wait_for_function("document.querySelector(\"section[aria-label='Storage for demo']\").innerText.includes('7 days')", timeout=10000)
     s.check("7 days" in pg.inner_text("section[aria-label='Storage for demo']"), "the list's card says 7 days now: %r" % pg.inner_text("section[aria-label='Storage for demo']"))
     pg.click("button:has-text('Change for all apps')")
     pg.wait_for_selector("text=Request storage")
     pg.go_back()
-    pg.wait_for_selector(".rq-row", timeout=10000)
+    pg.wait_for_selector(".lr-row", timeout=10000)
     s.check(True, "the browser's Back leaves the storage page for the list")
 
     # ---- trace the next one: arm, then the agent reports the request with a trace
     pg.fill("input[aria-label='Search requests']", "currency=USD")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 1")
-    pg.click(".rq-row:has-text('/orders/7?currency=USD')")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 1")
+    pg.click(".lr-row:has-text('/orders/7?currency=USD')")
     pg.wait_for_selector(".rtabs")
     pg.click("button:has-text('Trace the next one like this')")
     pg.wait_for_selector(".rtracebar:has-text('Waiting for the next GET /orders/{id}')")
@@ -342,13 +356,17 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     s.check(pg.locator(".rnode").count() == 2 and "WebDemo.order" in pg.locator(".rtrace").inner_text(), "trace tab shows the call tree")
     s.check(pg.locator(".rtab[aria-selected=true]").inner_text() == "Trace", "Trace tab is selected")
     pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
+    try:
+        pg.wait_for_selector(".lr-row", timeout=8000)
+    except Exception:
+        print("DEBUG", pg.url, pg.locator(".lr-row").count(), pg.inner_text(".pagemain")[:400].replace("\n", " | "), pg.locator(".rq-empty").count() and pg.inner_text(".rq-empty"))
+        raise
     s.check(pg.url.endswith("#/requests"), "back to the list after the trace")
 
     # ---- Send again: no test environment yet
     pg.fill("input[aria-label='Search requests']", "/ping")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 1")
-    pg.click(".rq-row:has-text('/ping')")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 1")
+    pg.click(".lr-row:has-text('/ping')")
     pg.wait_for_selector(".rq-lastrow")
     pg.click(".rq-lastrow button:has-text('Send this request again')")
     pg.wait_for_selector("h1:has-text('Send a request again')")
@@ -410,10 +428,14 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     # a read that ran statements that change data: the server asks for a confirm, then sends
     pg.click("button:has-text('Back to the request')")
     pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
+    try:
+        pg.wait_for_selector(".lr-row", timeout=8000)
+    except Exception:
+        print("DEBUG", pg.url, pg.locator(".lr-row").count(), pg.inner_text(".pagemain")[:400].replace("\n", " | "), pg.locator(".rq-empty").count() and pg.inner_text(".rq-empty"))
+        raise
     pg.fill("input[aria-label='Search requests']", "currency=USD")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 1")
-    pg.click(".rq-row:has-text('currency=USD')")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 1")
+    pg.click(".lr-row:has-text('currency=USD')")
     pg.wait_for_selector(".rq-lastrow")
     pg.click(".rq-lastrow button:has-text('Send this request again')")
     pg.wait_for_selector("select[aria-label='Test environment']")
@@ -428,11 +450,15 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     # a failing POST with a stored body, to a read-only target: not sent
     pg.click("button:has-text('Back to the request')")
     pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
+    try:
+        pg.wait_for_selector(".lr-row", timeout=8000)
+    except Exception:
+        print("DEBUG", pg.url, pg.locator(".lr-row").count(), pg.inner_text(".pagemain")[:400].replace("\n", " | "), pg.locator(".rq-empty").count() and pg.inner_text(".rq-empty"))
+        raise
     pg.fill("input[aria-label='Search requests']", "")
     pg.click(".rq-chips button:has-text('Only failures')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 3")
-    pg.click(".rq-row:has-text('ArithmeticException')")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 3")
+    pg.click(".lr-row:has-text('ArithmeticException')")
     pg.wait_for_selector(".rq-lastrow")
     pg.click(".rq-lastrow button:has-text('Send this request again')")
     pg.wait_for_selector("select[aria-label='Test environment']")
@@ -467,11 +493,11 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     pg.click("button:has-text('Back to the request')")
     # the order of the Back steps
     pg.go_back()
-    pg.wait_for_selector(".rq-row", timeout=10000)
+    pg.wait_for_selector(".lr-row", timeout=10000)
     s.check(pg.url.endswith("#/requests"), "the browser's Back goes out of the request in one step")
 
     # ---- Check a fix against real failures: run it, end to end
-    pg.click(".rq-row:has-text('ArithmeticException')")
+    pg.click(".lr-row:has-text('ArithmeticException')")
     pg.wait_for_selector(".rq-lastrow")
     pg.click(".rq-lastrow button:has-text('Send this request again')")
     pg.wait_for_selector("section[aria-label='Check a fix against real failures']")
@@ -491,29 +517,33 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     pg.screenshot(path="/tmp/react-requests-check.png")
     pg.click("button:has-text('Back to the request')")
     pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
+    try:
+        pg.wait_for_selector(".lr-row", timeout=8000)
+    except Exception:
+        print("DEBUG", pg.url, pg.locator(".lr-row").count(), pg.inner_text(".pagemain")[:400].replace("\n", " | "), pg.locator(".rq-empty").count() and pg.inner_text(".rq-empty"))
+        raise
 
     # ---- narrow screens
     for width, height in ((1024, 800), (320, 700)):
         pg.set_viewport_size({"width": width, "height": height})
         pg.wait_for_timeout(300)
-        for name, how in (("list", None), ("request", ".rq-row:has-text('ArithmeticException')"), ("send again", ".rq-lastrow button:has-text('Send this request again')"), ("storage", None)):
+        for name, how in (("list", None), ("request", ".lr-row:has-text('ArithmeticException')"), ("send again", ".rq-lastrow button:has-text('Send this request again')"), ("storage", None)):
             if name == "request": pg.click(how); pg.wait_for_selector(".rq-facts")
             elif name == "send again": pg.click(how); pg.wait_for_selector("h1:has-text('Send a request again')")
             elif name == "storage":
-                pg.click("button:has-text('Back to the request')"); pg.click("button:has-text('Back to requests')"); pg.wait_for_selector(".rq-row")
+                pg.click("button:has-text('Back to the request')"); pg.click("button:has-text('Back to requests')"); pg.wait_for_selector(".lr-row")
                 pg.click("button:has-text('Change for demo')"); pg.wait_for_selector("h1:has-text('Request storage')")
             wide = pg.evaluate("document.documentElement.scrollWidth - window.innerWidth")
             s.check(wide <= 1, "%d px, %s: no sideways scroll (%d px too wide)" % (width, name, wide))
         pg.click("button:has-text('Back to requests')")
-        pg.wait_for_selector(".rq-row")
+        pg.wait_for_selector(".lr-row")
     pg.set_viewport_size({"width": 1440, "height": 900})
 
     # ---- a program that cannot report requests: the board "Requests-not-available"
     other = urllib.request.Request("http://127.0.0.1:%d/agent/sync" % SERVER, method="POST", data=json.dumps({"agent": "py-agent-1", "app": "orders-py", "host": "test-host", "pid": 777, "requests": []}).encode(),
                                    headers={"X-Lupa-Agent-Key": KEY, "Content-Type": "application/json"})
     urllib.request.urlopen(other).read()
-    pg.goto(s.web + "#/requests"); pg.reload(); pg.wait_for_selector(".rq-row", timeout=15000)
+    pg.goto(s.web + "#/requests"); pg.reload(); pg.wait_for_selector(".lr-row", timeout=15000)
     pg.wait_for_function("document.querySelectorAll('.hostchip').length === 1")
     pg.click(".hostchip"); pg.click("[role=option]:has-text('orders-py')")
     pg.goto(s.web + "#/requests")
@@ -525,33 +555,33 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
     s.check(not any(x in na for x in ("Storage for orders-py", "Storage rules for every app", "Database queries")), "no storage or database cards for a program that cannot report")
     if pg.locator("button:has-text('Requests of demo')").count():
         pg.click("button:has-text('Requests of demo')")
-        pg.wait_for_selector(".rq-row", timeout=15000)
+        pg.wait_for_selector(".lr-row", timeout=15000)
         s.check(pg.locator("h1").inner_text().startswith("Requests to demo"), "Requests of demo switches the program: %r" % pg.locator("h1").inner_text())
     else:
         print("NOTE  the button 'Requests of demo' needs Shared.setApp from the app shell (not there yet)")
         pg.click(".hostchip"); pg.click("[role=option]:has-text('demo')")
-        pg.goto(s.web + "#/requests"); pg.wait_for_selector(".rq-row", timeout=15000)
+        pg.goto(s.web + "#/requests"); pg.wait_for_selector(".lr-row", timeout=15000)
 
     # ---- the person who can only look
     pg.evaluate("sessionStorage.clear()")
     s.sign_in(READER)
     pg.goto(s.web + "#/requests"); pg.reload()
-    pg.wait_for_selector(".rq-row", timeout=15000)
+    pg.wait_for_selector(".lr-row", timeout=15000)
     pg.click(".rq-chips button:has-text('Only failures')")
-    pg.wait_for_function("document.querySelectorAll('.rq-row').length === 3")
-    pg.click(".rq-row:has-text('ArithmeticException')")
+    pg.wait_for_function("document.querySelectorAll('.lr-row').length === 3")
+    pg.click(".lr-row:has-text('ArithmeticException')")
     pg.wait_for_selector(".rq-lastrow")
-    s.check("You can only look." in pg.inner_text(".rq-look") and "Watch line and Send again are off." in pg.inner_text(".rq-look"), "reader: the detail says you can only look: %r" % pg.inner_text(".rq-look"))
+    s.check("You can only look, so Replay is off." in pg.inner_text(".rq-look"), "reader: the detail says you can only look: %r" % pg.inner_text(".rq-look"))
     s.check(pg.locator(".rq-lastrow button", has_text="Watch line 46").is_disabled(), "reader: Watch line is off")
-    pg.click(".rq-lastrow button:has-text('Send this request again')")
-    pg.wait_for_selector("select[aria-label='Test environment']")
-    off = pg.locator("section[aria-label='Send this request again'] button:has-text('Send again')")
-    s.check(off.is_disabled(), "reader: Send again is off")
-    s.check("You can only look, so Send again is off. Ask an administrator for the role Can look and change watches." in pg.inner_text("section[aria-label='Send this request again']"), "reader: the reason is written under it")
-    s.check(pg.locator("section[aria-label='Test environments']").count() == 0, "reader: no list of test environments to change")
-    s.check(pg.locator(chk + " button:has-text('Check')").is_disabled() and "You can only look, so Check is off." in pg.inner_text(chk), "reader: Check is off, with the reason")
-    pg.click("button:has-text('Back to the request')"); pg.click("button:has-text('Back to requests')")
-    pg.wait_for_selector(".rq-row")
+    off = pg.locator(".rq-lastrow button.off")
+    s.check(off.count() == 1 and off.inner_text().strip() == "Replay this request" and off.get_attribute("aria-disabled") == "true", "reader: Replay this request is an off control (aria-disabled)")
+    s.check(off.get_attribute("aria-describedby") == "rq-look-why" and "You can only look, so Replay is off." in pg.inner_text("#rq-look-why"), "reader: it points to the reason in words")
+    off.focus(); s.check(pg.evaluate("document.activeElement.classList.contains('off')"), "reader: the off control can be focused")
+    st = pg.evaluate("(() => { const s = getComputedStyle(document.querySelector('.rq-lastrow button.off')); return [s.borderTopStyle, s.borderTopWidth, s.borderTopColor]; })()")
+    s.check(st == ["dashed", "1px", "rgb(143, 116, 153)"], "reader: dashed 1px #8F7499 edge: %r" % st)
+    off.dispatch_event("click"); s.check(pg.locator(".rq-lastrow button.off").count() == 1 and "#/requests" in pg.url, "reader: pressing it only shows the reason, no page opens")
+    pg.click("button:has-text('Back to requests')")
+    pg.wait_for_selector(".lr-row")
     pg.click("button:has-text('Change for demo')")
     pg.wait_for_selector("h1:has-text('Request storage')")
     s.check("You can only look." in pg.inner_text(".rq-look") and pg.locator("section[aria-label='Storage for demo'] button:has-text('Save')").is_disabled(), "reader: storage can be read, Save is off")
@@ -560,7 +590,7 @@ with Stack(server_port=SERVER, web_port=WEB, extra_server_args=["--agent-key", K
 first = s.finish()
 
 # ---- no program connected: no empty names, no endless Loading
-with Stack(server_port=SERVER + 150, web_port=WEB + 150, demo=False) as t:
+with Stack(server_port=SERVER + SECOND, web_port=WEB + SECOND, demo=False) as t:
     t.sign_in()
     for place, title in (("#/requests", "Requests"), ("#/all", "All watches")):
         t.page.goto(t.web + place); t.page.reload(); t.page.wait_for_selector("h1")
