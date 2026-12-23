@@ -27,6 +27,10 @@ export function state(probe: Probe): WatchState {
   if (probe.agents.length === 0) {
     return { key: "waiting", word: "Waiting", say: true, text: "Sent to the application. This takes a few seconds. If it stays like this for more than 30 seconds, check that the application shows as running at the top." };
   }
+  if (probe.status === "WAITING_FOR_AGENTS") {
+    // It was in place before; the copies that had it are not connected any more.
+    return { key: "waiting", word: "Not connected", say: true, text: "No copy of the application is connected right now, so nothing is captured. The watch goes on by itself when the application is back. Its time keeps running meanwhile." };
+  }
   if (statuses.includes("LINE_NOT_FOUND")) {
     return { key: "problem", word: "Problem", done: true, say: true, text: "There is no code on line " + probe.line + ". This file may differ from what is running." };
   }
@@ -41,6 +45,10 @@ export function state(probe: Probe): WatchState {
     .map((note) => note.split("; ").find((part) => part.startsWith("The condition '")))
     .find(Boolean);
   if (warned && probe.hits === 0) return { key: "problem", word: "Check the condition", say: true, text: warned + "." };
+  const running = probe.agents.flatMap((agent) => (agent.note || "").split("; ")).find((part) => part.startsWith("the method "));
+  if (running && probe.hits === 0) {
+    return { key: "waiting", word: "Waiting", say: true, text: running[0].toUpperCase() + running.slice(1) + ". The watch starts at its next call: one that has already started cannot be watched. If it never ends, watch a line in a method that it calls." };
+  }
   if (probe.hits === 0 && statuses.includes("PENDING")) {
     return { key: "waiting", word: "Waiting", say: true, text: "Installed. The application has not run this class yet, so nothing can be shown. Use the application so this code runs, for example call the endpoint that reaches it. The values appear here by themselves." };
   }
@@ -66,6 +74,21 @@ export function newestWatch(probes: Probe[], app: string, className: string, me:
   const here = probes.filter((probe) => probe.app === app && probe.class === className);
   const pick = here.filter((probe) => me !== null && probe.createdBy === me).pop() ?? here.pop();
   return pick ? pick.id : null;
+}
+
+/**
+ * The watch whose values a class shows by itself when it is opened without one: it has captured something, running before
+ * finished, yours before others', newest first. Null when there is nothing to show. `gone` says that the server no longer
+ * holds the values of a watch.
+ */
+export function watchToShow(probes: Probe[], app: string, className: string, me: string | null, gone: (id: string) => boolean = () => false): string | null {
+  const rank = (probe: Probe) => (state(probe).done ? 0 : 2) + (me !== null && probe.createdBy === me ? 1 : 0);
+  let best: Probe | null = null;
+  for (const probe of probes) {
+    if (probe.app !== app || probe.class !== className || probe.hits === 0 || gone(probe.id)) continue;
+    if (best === null || rank(probe) >= rank(best)) best = probe;
+  }
+  return best ? best.id : null;
 }
 
 /** "name=value  name=value" -> Map. Values may contain spaces: split only before "word=". */

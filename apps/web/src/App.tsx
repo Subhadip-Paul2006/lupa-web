@@ -185,7 +185,10 @@ export function App() {
     focusHeading();
   }, [serial]);
 
-  const app = apps.some((a) => a.app === chosen) ? chosen : apps[0]?.app ?? "";
+  // An application that was disconnected leaves the list, but its watches and their values stay: a watch of it can still be opened.
+  const openWatch = view.name === "class" && view.watchId ? probes.find((p) => p.id === view.watchId) : undefined;
+  const left = openWatch && !apps.some((a) => a.app === openWatch.app) ? openWatch.app : null;
+  const app = left ?? (apps.some((a) => a.app === chosen) ? chosen : apps[0]?.app ?? "");
 
   // A link to a watch opens the application that owns the watch, so the chip and the page agree. A link to a class that only another application has does the same.
   const wanted = view.name === "class" ? view.watchId : null;
@@ -231,6 +234,12 @@ export function App() {
   };
 
   const openClass = (className: string, watchId: string | null) => go({ name: "class", className, watchId });
+  const showWatch = (className: string, watchId: string) => {
+    const next: View = { name: "class", className, watchId };
+    history.replaceState(history.state, "", toHash(next));
+    shown.current = next;   // the same place, so Back keeps saying where the person came from
+    setView(next);
+  };
   const place = (key: PlaceKey) => {
     if (key === "history") {
       // The Menu's own step becomes the History step: one step in the browser history, address #/history.
@@ -279,7 +288,7 @@ export function App() {
           <div className="cls">
             {rail}
             <ClassView key={app + "/" + view.className} app={app} className={view.className} watchId={view.watchId} me={me} probes={probes} apps={apps}
-              onOpen={openClass}
+              onOpen={openClass} onShow={showWatch}
               onChanged={refresh} onStatus={setStatus} onAll={() => go({ name: "all" })}
               onInfo={(className, info) => {
                 if (info.file) setFiles((cur) => (cur[className] === info.file ? cur : { ...cur, [className]: info.file as string }));

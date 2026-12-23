@@ -7,7 +7,7 @@ import { shownPackage } from "./railModel";
 import { onFocus, peekFocus, takeFocus } from "./focus";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RawEvent, Run, Selection } from "@lupa/core";
-import { buildRuns, countWords, counted, countedRuns, dropRuns, rememberGone, rememberRuns, nounOf, drag, kind, navigate, plural, press, shortClass, state, timeLeft, title } from "@lupa/core";
+import { buildRuns, countWords, counted, countedRuns, dropRuns, rememberGone, rememberRuns, nounOf, drag, kind, knownGone, navigate, plural, press, shortClass, state, timeLeft, title, watchToShow } from "@lupa/core";
 import { api, type AppInfo, type Me, type Method, type Outline, type Probe, type Source } from "./lupa";
 import { CodeBox, type CodeLine } from "./CodeBox";
 import { LineControl } from "./LineControl";
@@ -24,6 +24,8 @@ interface Props {
   probes: Probe[];
   apps: AppInfo[];
   onOpen(className: string, watchId: string | null): void;
+  /** Shows a watch in place of the class without one: the same step in the browser history, so Back does not come here twice. */
+  onShow(className: string, watchId: string): void;
   onChanged(): Promise<void>;
   onStatus(text: string): void;
   onAll(): void;
@@ -37,7 +39,7 @@ interface Props {
 }
 
 
-export function ClassView({ app, className, watchId, me, probes, onOpen, onChanged, onStatus, onAll, onInfo, onLine, onGoHome, onBackLabel }: Props) {
+export function ClassView({ app, className, watchId, me, probes, onOpen, onShow, onChanged, onStatus, onAll, onInfo, onLine, onGoHome, onBackLabel }: Props) {
   const [source, setSource] = useState<Source | null>(null);
   const [outline, setOutline] = useState<Outline | null>(null);
   const [loaded, setLoaded] = useState<{ id: string; runs: Run[]; gone: boolean; counts: Map<string, Map<number, number>>; held: number; hitsThen: number }>({ id: "", runs: [], gone: false, held: 0, hitsThen: 0, counts: new Map() });
@@ -181,6 +183,15 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onChang
   }, []);
   useEffect(() => { remember(app, className); }, [app, className]);
   useEffect(() => { setSel(null); }, [watchId]);
+  // A class opened without a watch shows the values it has by itself. That ends as soon as the person does something here:
+  // opens or stops a watch, or picks a line.
+  const touched = useRef(false);
+  useEffect(() => {
+    if (watchId !== null || sel !== null || peekFocus(className) !== null) touched.current = true;
+    if (touched.current) return;
+    const id = watchToShow(probes, app, className, me.name, knownGone);
+    if (id) onShow(className, id);
+  }, [watchId, sel, probes, app, className, me.name]);
 
   useEffect(() => {
     const up = () => setDragging(false);
@@ -259,12 +270,14 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onChang
     else if (openState?.done && openState.key === "problem") barBody = <><b>{openState.word === "Problem" ? title(open, true) + " in " + shortClass(className) + ": could not start." : openState.word + "."}</b>{" " + openState.text}</>;
     else if (openState?.done && valuesGone) barBody = <><b>Done.</b>{" " + countWords(open, null) + " were counted, but the server no longer holds the values."}</>;
     else if (openState?.done) barBody = <><b>Done.</b>{" " + (open.hits ? openState.text.replace(/\.$/, "") + ": " + countWords(open, countedRuns(seen ?? open, runs.length, held)) + "." : openState.text)}</>;
+    else if (openState?.word === "Not connected") barBody = <><b>Not connected.</b>{" " + openState.text}</>;
     else if (open.hits > 0 && open.kind === "exception") barBody = <><b>{"Watching every error in " + fileName + "."}</b>{" Any error thrown in this class is caught here with its values. It stops at " + (open.maxHits ?? 200).toLocaleString("en-GB") + " errors: " + open.hits.toLocaleString("en-GB") + " so far" + (newestAgo ? ", newest " + newestAgo : "") + "."}</>;
     else if (open.hits > 0) barBody = <><b>Got values.</b>{(kind(open) === "blk" ? " Watching lines " + open.line + " to " + open.endLine + groupWords(open) + ". " + countWords(open, countedRuns(seen ?? open, runs.length, held)) + (newestAgo ? ", newest " + newestAgo : "") + "." : " " + countWords(open) + " so far" + (newestAgo ? ", newest " + newestAgo : "") + ". It stops at " + limit + " " + nounOf(open) + "s" + (stops ? " or in " + stops : "") + ".")}</>;
     else if (openState?.key === "waiting" && open.agents.length === 0) barBody = <><b>Waiting.</b>{" " + openState.text}</>;
     else barBody = <><b>{"Waiting for your code to run " + (open.kind === "exception" ? "in this class" : "line " + open.line) + "."}</b>{" " + (openState?.text ?? "")}</>;
   }
-  const barKind = !open ? "" : openState?.done && openState.key === "problem" ? " bad" : openState?.done ? " done" : !me.write ? " look" : open.hits > 0 ? " got" : " wait";
+  const away = openState?.word === "Not connected";
+  const barKind = !open ? "" : openState?.done && openState.key === "problem" ? " bad" : openState?.done ? " done" : !me.write ? " look" : away ? " wait" : open.hits > 0 ? " got" : " wait";
 
   const legend = !me.write
     ? <span className="lookline"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2" /><path d="M7 9V6a3 3 0 0 1 6 0v3" /></svg>You can only look, so there are no Watch buttons.</span>
@@ -303,9 +316,9 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onChang
         </div>
         {open && barBody && (
           <div className={"watchbar" + barKind + (open.kind === "exception" ? " exc" : "")} role="status">
-            <span className={"wdot " + (barKind.includes("bad") ? "bad" : barKind.includes("done") ? "done" : open.hits > 0 ? "got" : "wait")} aria-hidden="true" />
+            <span className={"wdot " + (barKind.includes("bad") ? "bad" : barKind.includes("done") ? "done" : open.hits > 0 && !away ? "got" : "wait")} aria-hidden="true" />
             <div className="grow">{barBody}</div>
-            {me.write && !openState?.done && <span className="muted keeps">Your app keeps running.</span>}
+            {me.write && !openState?.done && !away && <span className="muted keeps">Your app keeps running.</span>}
             {!openState?.done && <button type="button" className={me.write ? "" : "dashed"} disabled={!me.write} onClick={() => stop(open)}>Stop this watch</button>}
           </div>
         )}

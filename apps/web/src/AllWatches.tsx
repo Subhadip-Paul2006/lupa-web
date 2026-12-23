@@ -73,7 +73,7 @@ function describeRow(p: Row, g: Group, newestAt: string | undefined, ctx: Ctx): 
     const s = state(p);
     return s.key === "problem"
       ? { did: s.word, end: stopsIn(p.expiresAt), below: <span className="aw-why bad">{s.text}</span>, actions: openBtn() }
-      : { did: "Waiting for your code to run", end: stopsIn(p.expiresAt), actions: openBtn() };
+      : { did: state(p).word === "Not connected" ? "Not connected" : "Waiting for your code to run", end: stopsIn(p.expiresAt), actions: openBtn() };
   }
   if (g === "bad") return { did: "Nothing happened", end: "", below: <span className="aw-why bad">{state(p).text}</span>, actions: openBtn() };
   const secs = p.createdAt ? Math.max(1, Math.round((new Date(p.expiresAt).getTime() - new Date(p.createdAt).getTime()) / 1000)) : 0;

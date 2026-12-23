@@ -49,7 +49,7 @@ export function watchLabel(p: Probe, methods?: Method[] | null): string {
 export function secondLine(p: Probe, newest: string | undefined, now: number = Date.now()): string {
   const s = state(p);
   if (s.key === "capturing") return newest ? "Newest " + ago(newest, now) : "";
-  if (s.key === "waiting" || s.key === "ready") { const left = stopsIn(p.expiresAt, now); return "Waiting for your code" + (left ? ", stops in " + left : ""); }
+  if (s.key === "waiting" || s.key === "ready") { const left = stopsIn(p.expiresAt, now); return (s.word === "Not connected" ? s.word : "Waiting for your code") + (left ? ", stops in " + left : ""); }
   if (s.key === "problem") {
     if (p.agents.some((a) => a.status === "LINE_NOT_FOUND")) return "Not started: no code on line " + p.line;
     if (s.word === "Check the condition") return "Check the condition";
