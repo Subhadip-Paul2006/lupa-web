@@ -171,7 +171,7 @@ const Lock = () => <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="
 type Page = "main" | "choose" | "places";
 
 export function Connect({ apps, probes, me, go, setStatus, refresh }: Shared) {
-  const [asking, setAsking] = useState<{ agent: string | undefined; app: string; host: string | undefined } | null>(null);
+  const [asking, setAsking] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [found, setFound] = useState<Found | null>(null);
   const [page, setPage] = useState<Page>("main");
@@ -365,14 +365,15 @@ export function Connect({ apps, probes, me, go, setStatus, refresh }: Shared) {
                 {r.online ? <span className="ac-state badge">{"Connected as " + r.app}</span> : <span className="ac-state">Not responding</span>}
                 {r.online && (
                   <button type="button" disabled={leaving} aria-disabled={lookOnly || undefined} aria-describedby={lookOnly ? "why-" + r.key : undefined} aria-label={"Disconnect " + r.app + " process " + r.pid} className={lookOnly ? "ac-off offctl" : ""}
-                    onClick={() => { if (!lookOnly) setAsking({ agent: r.agent, app: r.app, host: r.host }); }}>{lookOnly && <LockIcon />}Disconnect</button>
+                    onClick={() => { if (!lookOnly) setAsking(r.key); }}>{lookOnly && <LockIcon />}Disconnect</button>
                 )}
               </div>
               {lookOnly && r.online && <p className="ac-why" id={"why-" + r.key}>You can only look, so Disconnect is off. Ask an administrator for the role Can look and change watches.</p>}
-              {r.online && asking && asking.agent === r.agent && asking.app === r.app && (
-                <ConfirmBox title={"Disconnect " + r.app + " on " + (asking.host || found?.host || "this machine") + "?"} keepLabel="Keep it connected" confirmLabel={"Disconnect " + r.app}
+              {r.online && !lookOnly && asking === r.key && (
+                <ConfirmBox title={"Disconnect " + r.app + " on " + (r.host || found?.host || "this machine") + "?"} keepLabel="Keep it connected" confirmLabel={"Disconnect " + r.app}
                   busy={leaving} onKeep={() => setAsking(null)} onConfirm={() => leave(r.agent, r.app + (r.host ? " on " + r.host : ""))}>
-                  {disconnectText(probes.filter((q) => q.app === r.app).length)}
+                  {disconnectText(probes.filter((q) => q.app === r.app && q.status !== "EXPIRED" &&
+                    (!q.instances?.length || (r.agent !== undefined && q.instances.includes(r.agent)))).length)}
                 </ConfirmBox>
               )}
             </div>
