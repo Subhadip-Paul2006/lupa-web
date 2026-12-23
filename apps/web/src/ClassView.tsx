@@ -344,7 +344,7 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onChang
 
       {runsFolded && <Slim which="runs" label={valuesLabel} count={open ? runs.length.toLocaleString() : undefined} onOpen={() => setRunsFolded(false)} />}
       {!runsFolded && (!open || kind(open) === "mth"
-        ? <Inspector probe={open} gone={valuesGone} runs={runs} current={run} me={me} setStatus={onStatus} onPick={pick} methodName={heldBy ? bare(heldBy.name) : null} fold={fold} onClose={() => setRunsFolded(true)} />
+        ? <Inspector python={python} probe={open} gone={valuesGone} runs={runs} current={run} me={me} setStatus={onStatus} onPick={pick} methodName={heldBy ? bare(heldBy.name) : null} fold={fold} onClose={() => setRunsFolded(true)} />
         : <RunsPanel probe={open} gone={valuesGone} runs={runs} held={loaded.id === open.id ? held : undefined} heldOf={seen?.hits} current={run} className={className} me={me} onPick={pick} fold={fold} counts={run ? loaded.counts.get(run.id) : undefined}
             textOf={(n) => (source?.found ? source.lines[n - 1] : undefined)} scope={wholeMethod && wholeMethod.line === open.line && wholeMethod.end === open.endLine ? "method" : "block"} />)}
     </>
