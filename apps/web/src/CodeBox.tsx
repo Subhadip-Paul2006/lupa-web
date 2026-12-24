@@ -5,7 +5,7 @@ import { VarTable } from "./ValueGrid";
 import { kind, shortClass, title } from "@lupa/core";
 import type { Selection } from "@lupa/core";
 import type { Probe } from "./lupa";
-import { LAMBDA_LINE, canon } from "./describe";
+import { LAMBDA_LINE, canon, lambdaRan } from "./describe";
 
 const JAVA = new Set("abstract boolean break byte case catch char class const continue default do double else enum extends final finally float for if implements import instanceof int interface long native new null package private protected public record return short static super switch synchronized this throw throws transient try var void volatile while true false".split(" "));
 const PY = new Set("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self".split(" "));
@@ -183,10 +183,8 @@ export function CodeBox(p: Props) {
             if (next <= last) { const went = run.path!.includes(next); branches.push({ yes: went, text: went ? "went in" : "skipped" }); }
           }
           if (LAMBDA_LINE.test(line.text) && !/^\s*(case|default)\b/.test(line.text)) {
-            const at = run.frames.findIndex((f) => f.line === n);
-            const after = run.frames[at + 1];
-            const called = at >= 0 && (run.frames[at].lambdaCalled || (after && after.lambda));
-            branches.push({ yes: Boolean(called), text: called ? "lambda called" : "lambda not called" });
+            const called = lambdaRan(run, n, (line) => textOf.get(line));
+            if (called || !run.cut) branches.push({ yes: called, text: called ? "lambda called" : "lambda not called" });
           }
         }
         const hasNotes = changes.length > 0 || branches.length > 0 || reads.length > 0 || thrown;

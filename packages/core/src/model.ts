@@ -15,12 +15,18 @@ export function title(probe: Probe, short = false): string {
   return (short ? "Line " : name + ", line ") + probe.line;
 }
 
+/** The watch ended because the application came back with other code on its lines: its line numbers mean the code from before. */
+export const codeChanged = (probe: Probe): boolean => probe.ended === "changed";
+
 export interface WatchState { key: string; word: string; text: string; done?: boolean; say?: boolean }
 
 export function state(probe: Probe): WatchState {
   const statuses = probe.agents.map((agent) => agent.status);
   const failed = probe.agents.find((agent) => agent.status === "FAILED");
   const moved = probe.agents.map((agent) => agent.note || "").find((note) => note.includes("watching line"));
+  if (codeChanged(probe)) {
+    return { key: "finished", word: "Code changed", done: true, say: true, text: "The application now runs other code on these lines, so the watch has ended." };
+  }
   if (probe.status === "EXPIRED") {
     return { key: "finished", word: "Finished", done: true, text: probe.hits === 0 ? "Nothing ran through it." : probe.ended === "limit" ? "It captured what it was asked to." : "Its time ran out." };
   }

@@ -56,6 +56,7 @@ export function secondLine(p: Probe, newest: string | undefined, now: number = D
     const failed = p.agents.find((a) => a.status === "FAILED");
     return "Not started" + (failed?.note ? ": " + failed.note : "");
   }
+  if (p.ended === "changed") return "Done: the code changed";
   if (p.hits > 0 && knownGone(p.id)) return "Done: server no longer holds them";
   return p.hits > 0 ? "Done: " + (p.ended === "limit" ? "reached its limit" : "time ran out") : "Done: nothing ran through it";
 }

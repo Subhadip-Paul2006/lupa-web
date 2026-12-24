@@ -7,7 +7,7 @@ import { shownPackage } from "./railModel";
 import { onFocus, peekFocus, takeFocus } from "./focus";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RawEvent, Run, Selection } from "@lupa/core";
-import { buildRuns, countWords, counted, countedRuns, dropRuns, rememberGone, rememberRuns, nounOf, drag, kind, knownGone, linesWithin, navigate, plural, press, shortClass, state, timeLeft, title, watchToShow } from "@lupa/core";
+import { buildRuns, codeChanged, countWords, counted, countedRuns, dropRuns, rememberGone, rememberRuns, nounOf, drag, kind, knownGone, linesWithin, navigate, plural, press, shortClass, state, timeLeft, title, watchToShow } from "@lupa/core";
 import { api, type AppInfo, type Me, type Method, type Outline, type Probe, type Source } from "./lupa";
 import { CodeBox, type CodeLine } from "./CodeBox";
 import { LineControl } from "./LineControl";
@@ -57,6 +57,8 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onShow,
   const here = useMemo(() => probes.filter((p) => p.app === app && p.class === className), [probes, app, className]);
   const open = here.find((p) => p.id === watchId) ?? null;
   const active = here.filter((p) => p.kind !== "exception" && !state(p).done);
+  /** Its line numbers mean the code from before: nothing of it is drawn on the code of now. */
+  const outdated = Boolean(open && codeChanged(open));
   const python = Boolean(source?.file?.endsWith(".py"));
 
   useEffect(() => {
@@ -75,7 +77,7 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onShow,
       if (live) setOutline((o) => o ?? { error: "The application did not answer. Is a copy of it running?" });
     })();
     return () => { live = false; };
-  }, [app, className]);
+  }, [app, className, outdated]);
 
   openIdRef.current = open?.id ?? "";
   const runs: Run[] = open && loaded.id === open.id ? loaded.runs : [];
@@ -106,7 +108,9 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onShow,
     }).catch(() => { /* the next refresh tries again */ });
   }, [app, open?.id, hits]);
 
-  const run = runs.find((r) => r.id === runId) ?? null;
+  const picked = runs.find((r) => r.id === runId) ?? null;
+  if (picked) picked.cut = open?.ended === "limit" && kind(open) === "blk" && picked === runs[runs.length - 1];
+  const run = picked;
   // The lines of the block that only other methods passed: this run could not have run them, so it does not say that it did not.
   const elsewhere = useMemo(() => {
     if (run?.kind !== "blk") return undefined;
@@ -271,9 +275,10 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onShow,
   const seen = open && loaded.id === open.id ? { ...open, hits: loaded.hitsThen } : open;
   const valuesGone = Boolean(open && open.hits > 0 && loaded.id === open.id && loaded.gone);
   let barBody: React.ReactNode = null;
-  if (open && !neverRan) {
+  if (open && (outdated || !neverRan)) {
     if (!me.write && !openState?.done) barBody = <><b>You can only look, so Stop is off.</b>{" You can read what others captured. Ask an administrator for the role Can look and change watches."}</>;
     else if (openState?.done && openState.key === "problem") barBody = <><b>{openState.word === "Problem" ? title(open, true) + " in " + shortClass(className) + ": could not start." : openState.word + "."}</b>{" " + openState.text}</>;
+    else if (outdated) barBody = <><b>The code changed, so the watch has ended.</b>{" The application now runs other code on these lines. " + (open.hits ? "The values are from the code before, so they are not drawn on the lines you see. " : "") + "Watch the lines again where they are now."}</>;
     else if (openState?.done && valuesGone) barBody = <><b>Done.</b>{" " + countWords(open, null) + " were counted, but the server no longer holds the values."}</>;
     else if (openState?.done) barBody = <><b>Done.</b>{" " + (open.hits ? openState.text.replace(/\.$/, "") + ": " + countWords(open, countedRuns(seen ?? open, runs.length, held)) + "." : openState.text)}</>;
     else if (openState?.word === "Not connected") barBody = <><b>Not connected.</b>{" " + openState.text}</>;
@@ -285,7 +290,7 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onShow,
   const away = openState?.word === "Not connected";
   const barKind = !open ? "" : openState?.done && openState.key === "problem" ? " bad" : openState?.done ? " done" : !me.write ? " look" : away ? " wait" : open.hits > 0 ? " got" : " wait";
 
-  const legend = !me.write
+  const legend = outdated ? null : !me.write
     ? <span className="lookline"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2" /><path d="M7 9V6a3 3 0 0 1 6 0v3" /></svg>You can only look, so there are no Watch buttons.</span>
     : sel ? null
     : open && run && kind(open) === "err" ? <><span><i className="lg tri" aria-hidden="true" />an error was thrown on this line</span><span><span className="nomarktext">no mark</span>no error seen</span></>
@@ -328,7 +333,7 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onShow,
             {!openState?.done && <button type="button" className={me.write ? "" : "dashed"} disabled={!me.write} onClick={() => stop(open)}>Stop this watch</button>}
           </div>
         )}
-        {open && neverRan && (
+        {open && neverRan && !outdated && (
           <div className="watchbar done card" role="status">
             <span className="wdot done" aria-hidden="true" />
             <div className="grow">
@@ -341,7 +346,7 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onShow,
             </div>
           </div>
         )}
-        <CodeBox lines={lines} className={className} python={python} watches={active} run={open ? run : null} sel={sel} kb={kb} dragging={dragging}
+        <CodeBox lines={lines} className={className} python={python} watches={active} run={open && !outdated ? run : null} sel={sel} kb={kb} dragging={dragging}
           empty={outline?.error ? outline.error : "Asking the application for this class…"}
           onPress={(n, shift) => { const r = press(sel, n, shift); setSel(r.sel); setDragging(r.dragging); setKb(n); }}
           onEnter={(n) => { if (dragging && sel) setSel(drag(sel, n)); }}

@@ -170,7 +170,17 @@ export function App() {
     else { history.replaceState(null, "", "#/"); setHistoryOpen(false); setView(fromHash("#/")); }
   }, []);
 
-  const go = useCallback((next: View) => {
+  /** What `go` needs to know now: which application is open, and who owns a watch. */
+  const now = useRef<{ app: string; probes: Probe[] }>({ app: "", probes: [] });
+  /** The address of a class names its application, so a reload, a second tab or a colleague opens the same one. */
+  const withApp = (next: View): View => {
+    if (next.name !== "class" || next.app) return next;
+    const owner = next.watchId ? now.current.probes.find((p) => p.id === next.watchId)?.app : undefined;
+    const name = owner ?? now.current.app;
+    return name ? { ...next, app: name } : next;
+  };
+  const go = useCallback((wantedView: View) => {
+    const next = withApp(wantedView);
     const hash = toHash(next);
     const inLayer = Boolean((history.state as { layer?: string } | null)?.layer);
     if (inLayer) history.replaceState(null, "", hash);   // the layer's step is used up: choosing something leaves it
@@ -188,35 +198,55 @@ export function App() {
   // An application that was disconnected leaves the list, but its watches and their values stay: a watch of it can still be opened.
   const openWatch = view.name === "class" && view.watchId ? probes.find((p) => p.id === view.watchId) : undefined;
   const left = openWatch && !apps.some((a) => a.app === openWatch.app) ? openWatch.app : null;
-  const app = left ?? (apps.some((a) => a.app === chosen) ? chosen : apps[0]?.app ?? "");
+  // The application the address names comes first, already in the first drawing: a class must not open in another one for a moment.
+  const named = view.name === "class" ? view.app ?? "" : "";
+  const app = left ?? [named, chosen].find((name) => apps.some((a) => a.app === name)) ?? apps[0]?.app ?? "";
+  now.current = { app, probes };
 
-  // A link to a watch opens the application that owns the watch, so the chip and the page agree. A link to a class that only another application has does the same.
+  // An address opens the application it names; one to a watch opens the application that owns the watch, so the chip and the page
+  // agree. One that names none (typed by hand, or an old link) opens the class where it is: in the chosen application if that has
+  // it, else in another one that does. Then the address says which.
   const wanted = view.name === "class" ? view.watchId : null;
   const wantedClass = view.name === "class" ? view.className : "";
   useEffect(() => {
     if (!me || !appsLoaded || !probesLoaded) return;
     if (!wantedClass) { setLinkNote(""); return; }
-    if (wanted) {
-      const owner = probes.find((p) => p.id === wanted);
-      if (owner) { setLinkNote(""); if (owner.app !== app) setApp(owner.app); return; }
-      setLinkNote("There is no watch with the id " + wanted + " on this server. It may have been removed, or the link may be wrong. The class is shown without it.");
+    const owner = wanted ? probes.find((p) => p.id === wanted) : undefined;
+    const settle = (name: string) => {
+      if (name !== app) setApp(name);
+      if (name === named) return;
+      const next: View = { name: "class", className: wantedClass, watchId: wanted, app: name };
+      history.replaceState(history.state, "", toHash(next));
+      shown.current = next;   // the same place, so Back keeps saying where the person came from
+      setView(next);
+    };
+    if (owner) { setLinkNote(""); settle(owner.app); return; }
+    setLinkNote(wanted ? "There is no watch with the id " + wanted + " on this server. It may have been removed, or the link may be wrong. The class is shown without it." : "");
+    if (named) {
+      if (apps.some((a) => a.app === named)) { if (named !== chosen) setApp(named); }
+      else if (!wanted) setLinkNote("The application " + named + " of this address is not connected now" + (app ? ", so the class is looked for in " + app : "") + ".");
       return;
     }
-    setLinkNote("");
-    if (!app || probes.some((p) => p.app === app && p.class === wantedClass)) return;
-    const other = probes.find((p) => p.app !== app && p.class === wantedClass);
-    if (other) { setApp(other.app); return; }
+    if (!app) return;
+    if (probes.some((p) => p.app === app && p.class === wantedClass)) { settle(app); return; }
     const tried = app + "|" + wantedClass;
     if (looked.current === tried) return;
     looked.current = tried;
-    const has = async (name: string) => { try { const found = await api.get<{ found?: boolean }>("/source?app=" + encodeURIComponent(name) + "&class=" + encodeURIComponent(wantedClass)); return Boolean(found && found.found); } catch { return false; } };
+    const has = async (name: string) => {
+      const at = "?app=" + encodeURIComponent(name);
+      try { if ((await api.get<string[]>("/classes" + at + "&q=" + encodeURIComponent(wantedClass))).includes(wantedClass)) return true; } catch { /* asked for its source instead */ }
+      try { return Boolean((await api.get<{ found?: boolean }>("/source" + at + "&class=" + encodeURIComponent(wantedClass)))?.found); } catch { return false; }
+    };
     let live = true;
     (async () => {
-      if (await has(app)) return;
-      for (const a of apps) if (a.app !== app && await has(a.app)) { if (live) setApp(a.app); return; }
+      const watching = new Set(probes.filter((p) => p.class === wantedClass).map((p) => p.app));
+      const others = apps.map((a) => a.app).filter((name) => name !== app).sort((a, b) => Number(watching.has(b)) - Number(watching.has(a)));
+      for (const name of [app, ...others]) {
+        if (await has(name)) { if (live) settle(name); else looked.current = ""; return; }
+      }
     })();
     return () => { live = false; };
-  }, [me, appsLoaded, probesLoaded, wanted, wantedClass, probes, apps, app, setApp]);
+  }, [me, appsLoaded, probesLoaded, wanted, wantedClass, named, probes, apps, app, chosen, setApp]);
 
   if (token && !me && restoring) return <SignInWaiting text="Checking your session" />;
   if (!token || !me) return <SignIn message={message} onToken={(value) => { setMessage(""); setTokenState(value); }} />;
@@ -235,7 +265,7 @@ export function App() {
 
   const openClass = (className: string, watchId: string | null) => go({ name: "class", className, watchId });
   const showWatch = (className: string, watchId: string) => {
-    const next: View = { name: "class", className, watchId };
+    const next = withApp({ name: "class", className, watchId });
     history.replaceState(history.state, "", toHash(next));
     shown.current = next;   // the same place, so Back keeps saying where the person came from
     setView(next);

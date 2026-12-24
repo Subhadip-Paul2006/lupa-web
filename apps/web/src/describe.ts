@@ -139,19 +139,37 @@ export function lineCounts(runs: Run[], events: RawEvent[]): Map<string, Map<num
   return out;
 }
 
+/**
+ * Whether a lambda that begins on line n ran in this run. It often runs later than the line that hands it over: all the steps
+ * of a stream are handed over first. Its body reports with lines of its own, on line n or, for a longer body, below it.
+ */
+export function lambdaRan(run: Run, n: number, textOf: (n: number) => string | undefined): boolean {
+  if (run.frames.some((f) => f.line === n && (f.lambda || f.lambdaCalled))) return true;
+  const below = Math.min(...run.frames.filter((f) => f.lambda && f.line > n).map((f) => f.line));
+  if (!isFinite(below) || !/(->|->\s*\{)\s*(\/\/.*)?$/.test(textOf(n) ?? "")) return false;
+  // The first line below that ran inside a lambda is this one's, unless another lambda begins in between or the body has ended.
+  let depth = 0;
+  for (let line = n; line < below; line++) {
+    const text = (textOf(line) ?? "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/.*$/g, "");
+    if (line > n && LAMBDA_LINE.test(text)) return false;
+    depth += text.split("{").length - text.split("}").length;
+    if (line > n && depth <= 0 && text.includes("}")) return false;
+  }
+  return true;
+}
+
 export interface LambdaTimes { ran: { line: number; times: number }[]; never: number[] }
 
 /** What the lambdas of a block did in one run: the lines that ran inside a lambda and how often, and the lines that hand over a lambda that nobody called. */
 export function lambdaTimes(run: Run, counts: Map<number, number> | undefined, textOf: (n: number) => string | undefined, from: number, to: number): LambdaTimes {
   const ran = [...(counts ?? new Map<number, number>())].map(([line, times]) => ({ line, times })).sort((a, b) => a.line - b.line);
   const never: number[] = [];
+  if (run.cut) return { ran, never };   // the lambda may have run after the last thing the watch reported
   const path = run.path ?? [];
   for (let n = from; n <= to; n++) {
     const text = textOf(n);
     if (text === undefined || !path.includes(n) || !LAMBDA_LINE.test(text) || /^\s*(case|default)\b/.test(text)) continue;
-    const at = run.frames.findIndex((f) => f.line === n && !f.lambda);
-    const after = run.frames[at + 1];
-    if (!(at >= 0 && (run.frames[at].lambdaCalled || (after && after.lambda)))) never.push(n);
+    if (!lambdaRan(run, n, textOf)) never.push(n);
   }
   return { ran, never };
 }

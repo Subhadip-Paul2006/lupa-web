@@ -82,8 +82,8 @@ function describeRow(p: Row, g: Group, newestAt: string | undefined, ctx: Ctx): 
   const noun = nounOf(p);
   const count = countWords(p);
   const gone = p.hits > 0 && knownGone(p.id);
-  const said = p.hits === 0 ? "Never ran" + (lasted ? " in " + lasted : "") : gone ? count + " counted, values gone" : limit ? "Collected " + count + ", as asked" : "Time ran out after " + count;
-  const why = gone ? "The server no longer holds these values. It keeps a limited number of events for all watches together." : p.hits === 0
+  const said = p.hits === 0 && p.ended === "changed" ? "The code changed" : p.hits === 0 ? "Never ran" + (lasted ? " in " + lasted : "") : gone ? count + " counted, values gone" : limit ? "Collected " + count + ", as asked" : p.ended === "changed" ? "The code changed after " + count : "Time ran out after " + count;
+  const why = p.ended === "changed" ? "The application now runs other code on these lines, so the watch has ended. Open the class and watch the lines where they are now." : gone ? "The server no longer holds these values. It keeps a limited number of events for all watches together." : p.hits === 0
     ? (p.when ? "Nothing reached the line while the condition " + p.when + " was true. " : "Nothing ran through it while it was on. ") + "Try again, or watch the whole method. There is nothing to open."
     : limit
       ? "Watch again starts a new watch on " + (p.endLine > p.line ? "lines " + p.line + " to " + p.endLine : "line " + p.line) + " with its own " + (noun === "run" ? "runs" : noun === "error" ? "errors" : "captures") + ". What this one collected stays under this finished watch until you remove it. Lupa keeps only the newest events, up to the limit set when the server started."

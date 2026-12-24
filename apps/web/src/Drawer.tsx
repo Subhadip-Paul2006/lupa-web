@@ -6,7 +6,8 @@ interface AuditRow { time: string; user: string; action: string; detail: string 
 const words: Record<string, string> = {
   "probe.create": "started watching", "probe.delete": "stopped watching", "events.read": "looked at captured values",
   "account.create": "added a person", "account.delete": "removed a person", "masking.update": "changed what is hidden",
-  "account.password": "changed a password", "app.connect": "connected a program", "app.disconnect": "disconnected a program"
+  "account.password": "changed a password", "app.connect": "connected a program", "app.disconnect": "disconnected a program",
+  "session.open": "signed in", "session.refused": "gave a wrong password", "session.locked": "is locked out"
 };
 
 /** What each filter shows. "Settings" is what changes how Lupa is set up: names, people, programs, request storage. */
@@ -14,6 +15,7 @@ const FILTERS = [
   ["all", "Everything", () => true],
   ["watches", "Started and stopped", (a: string) => a.startsWith("probe.")],
   ["values", "Looked at values", (a: string) => a === "events.read"],
+  ["signins", "Sign-ins", (a: string) => a.startsWith("session.")],
   ["settings", "Settings", (a: string) => /^(masking|account|app|replay\.target)\./.test(a) || /^requests\.(limit|retention|start|stop)$/.test(a)]
 ] as const;
 
@@ -136,7 +138,7 @@ export function HistoryOverlay({ to, onClose }: { to: string; onClose(): void })
                     <span className="hxo-time mono"><span>{when.time}</span>{when.day && <span className="tiny" data-tiny="">{when.day}</span>}</span>
                     <b className="hxo-who">{row.user}</b>
                     <span className="hxo-did">{did}</span>
-                    <span className="hxo-detail mono">{row.detail}</span>
+                    <span className="hxo-detail mono" title={row.detail}>{row.action.startsWith("session.") ? row.detail.replace(/^(too many )?wrong passwords?,? /, "") : row.detail}</span>
                   </div>
                 );
               })}

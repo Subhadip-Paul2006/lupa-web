@@ -60,6 +60,8 @@ export interface Run {
   focal?: { name: string; steps: { line: number; value: string }[]; line: number } | null;
   story?: { name: string; steps: { line: number; value: string }[]; line?: number } | null;
   result?: Change | null;
+  /** The watch reached its limit during this run, so the end of the run may be missing. */
+  cut?: boolean;
   /** The request that was being served when the capture was taken. No agent reports it today, so it is normally absent. */
   request?: { method: string; path: string; time: string };
 }
@@ -70,7 +72,8 @@ export type View =
   | { name: "requests" }
   | { name: "connect" }
   | { name: "settings" }
-  | { name: "class"; className: string; watchId: string | null };
+  /** `app` is the application the class is in. An address typed by hand, or an old link, may leave it out. */
+  | { name: "class"; className: string; watchId: string | null; app?: string };
 
 export interface KeyValueStore {
   get(key: string): string | null;

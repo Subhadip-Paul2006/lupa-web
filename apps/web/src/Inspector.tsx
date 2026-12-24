@@ -68,6 +68,7 @@ export function Stepper({ noun, index, count, run, listed, partial, onMove, chil
       {count > 1 && index === 0 && <p className="note">{"This is " + word + " 1, the oldest. There is nothing earlier."}</p>}
       {count > 1 && index === last && <p className="note">{"This is the newest " + word + ", so there is no later one. New ones show up here by themselves."}</p>}
       <p className="note what">{what + (partial ? "" : " " + noun + " 1 is the oldest" + (count > 1 ? ", " + word + " " + count.toLocaleString() + " is the newest." : "."))}</p>
+      {run.cut && <p className="note cutnote">The watch reached its limit during this run, so the end of the run may be missing.</p>}
       {(partial || cut) && <p className="note cutnote">{partial ?? cut}</p>}
       {children}
     </div>
