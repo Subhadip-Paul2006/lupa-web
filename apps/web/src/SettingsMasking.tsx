@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
 import { api } from "./lupa";
+import { OffButton } from "./ReadOnly";
 
 export interface Rules { names: string[]; bodyNames: string[]; showOnly?: unknown; shapes: Record<string, boolean>; defaults: { names: string[]; bodyNames: string[]; shapes: Record<string, boolean> } }
 const merged = (rules: { names: string[]; bodyNames: string[] }) => Array.from(new Set(rules.names.concat(rules.bodyNames)));
@@ -12,7 +13,7 @@ const SHAPES: [string, string][] = [
 
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((item, i) => item === b[i]);
 
-function ListEditor({ admin, items, onChange }: { admin: boolean; items: string[]; onChange(next: string[]): void }) {
+function ListEditor({ admin, why, items, onChange }: { admin: boolean; why: string; items: string[]; onChange(next: string[]): void }) {
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -23,9 +24,17 @@ function ListEditor({ admin, items, onChange }: { admin: boolean; items: string[
         <div className="chips">
           {items.map((name) => (
             <span className="chip" key={name}>{name}
-              {admin && <button type="button" className="chipx" aria-label={"Remove " + name} onClick={() => onChange(items.filter((item) => item !== name))}>×</button>}
+              {admin
+                ? <button type="button" className="chipx" aria-label={"Remove " + name} onClick={() => onChange(items.filter((item) => item !== name))}>×</button>
+                : <button type="button" className="chipx offctl" aria-disabled="true" aria-label={"Remove " + name + ", off"} aria-describedby="mask-why" onClick={(e) => e.preventDefault()}>×</button>}
             </span>
           ))}
+        </div>
+      )}
+      {!admin && (
+        <div className="addrow st-add">
+          <div className="st-field"><input placeholder="password, salary, passport number" aria-label="Hidden names" aria-disabled="true" readOnly aria-describedby="mask-why" className="offctl" /></div>
+          <OffButton reason={why}>Add</OffButton>
         </div>
       )}
       {admin && (
@@ -54,7 +63,7 @@ function ListEditor({ admin, items, onChange }: { admin: boolean; items: string[
   );
 }
 
-export function SettingsMasking({ admin, rules, failure, onRules }: { admin: boolean; rules: Rules | null; failure: string; onRules(rules: Rules): void }) {
+export function SettingsMasking({ admin, write, rules, failure, onRules }: { admin: boolean; write: boolean; rules: Rules | null; failure: string; onRules(rules: Rules): void }) {
   const [draft, setDraft] = useState<string[] | null>(null);
   const [note, setNote] = useState("");
   const [bad, setBad] = useState(false);
@@ -62,6 +71,7 @@ export function SettingsMasking({ admin, rules, failure, onRules }: { admin: boo
   const names = rules ? draft ?? merged(rules) : [];
   // This server hides by name only: the shapes are sent back exactly as the server has them, so Save never pretends to change them.
   const dirty = Boolean(rules) && draft !== null && !same(draft, merged(rules!));
+  const why = write ? "Changing what is hidden is for administrators: people who can see every application." : "You can only look. Changing what is hidden needs the role Can look and change watches.";
   const changed = (text = "Not saved yet.") => { setNote(text); setBad(false); };
 
   return (
@@ -71,7 +81,13 @@ export function SettingsMasking({ admin, rules, failure, onRules }: { admin: boo
         <p className="st-lead">A value whose name contains one of these shows as *** everywhere: variables, fields, headers and request bodies, for every connected application. Only the names in this list are hidden; a value under any other name is shown, whatever it looks like. Short names (under 5 letters) must match a whole word: "pin" hides user_pin, not shipping.</p>
         {!rules ? <div className="ac-none">{failure || "Loading…"}</div> : (
           <>
-            <ListEditor admin={admin} items={names} onChange={(next) => { setDraft(next); changed(); }} />
+            <ListEditor admin={admin} why={why} items={names} onChange={(next) => { setDraft(next); changed(); }} />
+            {!admin && (
+              <>
+                <p className="st-lead" id="mask-why">{why}</p>
+                <div className="saverow st-save"><OffButton reason={why}>Save</OffButton><OffButton reason={why}>Show everything</OffButton></div>
+              </>
+            )}
             {admin && (
               <>
                 <div className="saverow st-save">

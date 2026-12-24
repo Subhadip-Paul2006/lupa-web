@@ -10,7 +10,11 @@ export interface Filters { status: string; method: string; q: string; within: st
 export interface TargetForm { name: string; url: string; token: string; allowChanges: boolean; testEnvironment: boolean }
 
 const emptyForm = (): TargetForm => ({ name: "", url: "", token: "", allowChanges: false, testEnvironment: false });
-const NONE: Filters = { status: "", method: "", q: "", within: "" };
+/** The page opens on the last 24 hours, like the board. An empty `within` is "Everything kept". */
+export const DEFAULT_WITHIN = "86400000";
+const NONE: Filters = { status: "", method: "", q: "", within: DEFAULT_WITHIN };
+export const PAGE_STEP = 200;
+export const SERVER_MAX = 500;
 
 /** The sentences shown under the fields of "Test environments for <app>". The first is the board's own. */
 export const ADDRESS_SENTENCE = "use only the address of the server, like https://orders-test.internal:8080, without a path";
@@ -60,6 +64,9 @@ export function useRequests(props: Shared) {
   const [traceTick, setTraceTick] = useState(0);
   const [src, setSrc] = useState<Record<string, Req>>({});
   const seq = useRef(0);
+  /** How many of the newest requests are asked for: 200 first, 200 more each time "Load 200 older" is pressed, never more than the server gives (500). */
+  const want = useRef(PAGE_STEP);
+  const [wanted, setWanted] = useState(PAGE_STEP);
 
   // sending requests again to a test environment
   const [targets, setTargets] = useState<Req[] | null>([]);
@@ -89,7 +96,7 @@ export function useRequests(props: Shared) {
     const since = f.within ? "&since=" + encodeURIComponent(new Date(Date.now() - Number(f.within)).toISOString()) : "";
     // A status number typed in the search box ("500") is matched here; the server searches the address.
     const code = /^[1-5][0-9][0-9]$/.test(f.q.trim()) ? f.q.trim() : "";
-    const base = "app=" + encodeURIComponent(app) + "&limit=500" + (f.method ? "&method=" + f.method : "") + (f.q && !code ? "&q=" + encodeURIComponent(f.q) : "") + since;
+    const base = "app=" + encodeURIComponent(app) + "&limit=" + want.current + (f.method ? "&method=" + f.method : "") + (f.q && !code ? "&q=" + encodeURIComponent(f.q) : "") + since;
     try {
       const settings = await api.get<Req>("/requests/settings?app=" + encodeURIComponent(app));
       let rows: Req[];
@@ -100,6 +107,15 @@ export function useRequests(props: Shared) {
         rows = [...errors, ...server].filter((r) => (seen.has(r.id) ? false : (seen.add(r.id), true))).sort((x, y) => String(y.time).localeCompare(String(x.time)));
       } else {
         rows = await api.get<Req[]>("/requests?" + base + (f.status ? "&status=" + f.status : ""));
+      }
+      if (f.q && !code) {
+        // The server searches the address only. The class of a failure is searched here, among the newest requests, and put with what the server found.
+        const word = f.q.trim().toLowerCase();
+        const plain = "app=" + encodeURIComponent(app) + "&limit=" + want.current + (f.method ? "&method=" + f.method : "") + since;
+        const near = (await api.get<Req[]>("/requests?" + plain + (f.status && f.status !== "failed" ? "&status=" + f.status : "")))
+          .filter((r) => String(r.error || "").toLowerCase().includes(word) && (f.status !== "failed" || r.error || r.status >= 500));
+        const have = new Set(rows.map((r) => r.id));
+        rows = [...rows, ...near.filter((r) => !have.has(r.id))].sort((x, y) => String(y.time).localeCompare(String(x.time)));
       }
       if (code) rows = rows.filter((r) => String(r.status) === code);
       let found: Req[] | null;
@@ -117,8 +133,8 @@ export function useRequests(props: Shared) {
   // The application changed: start clean. Then read now and again every few seconds, like the rest of the app.
   useEffect(() => {
     if (!app) return;
-    setFrame(0); setList([]); setInfo(null); setOpen(null); setScreenState(""); steps.current = 0; setLoaded(false); setFailure(""); setPage(0);
-    setFilters({ ...fref.current, within: "" });
+    want.current = PAGE_STEP; setWanted(PAGE_STEP); setFrame(0); setList([]); setInfo(null); setOpen(null); setScreenState(""); steps.current = 0; setLoaded(false); setFailure(""); setPage(0);
+    setFilters({ ...fref.current, within: DEFAULT_WITHIN });
     load();
     const timer = setInterval(() => { load(); }, 4000);
     return () => { clearInterval(timer); seq.current++; };
@@ -157,6 +173,8 @@ export function useRequests(props: Shared) {
   }, [app]);
 
   const changeFilters = (next: Filters) => { setFilters(next); setPage(0); return load(next); };
+  const loadOlder = () => { want.current = Math.min(SERVER_MAX, want.current + PAGE_STEP); setWanted(want.current); return load(); };
+  const setFilter = (field: keyof Filters, value: string) => changeFilters({ ...fref.current, [field]: value });
   const toggleFilter = (field: keyof Filters, value: string) => changeFilters({ ...fref.current, [field]: fref.current[field] === value ? "" : value });
   const clearFilters = () => changeFilters(NONE);
   const search = (q: string) => changeFilters({ ...fref.current, q });
@@ -289,7 +307,7 @@ export function useRequests(props: Shared) {
 
   return {
     app, me, write, screen, setScreen, watchLine, filters, list, info, open, setOpen, loaded, failure, setFailure, page, setPage, tab, setTab, frame, setFrame, level, setLevel, logq, setLogq,
-    traceCmd, load, toggleFilter, clearFilters, search, openRequest, leave, armTrace, sourceOf, wantSource,
+    traceCmd, load, loadOlder, wanted, setFilter, toggleFilter, clearFilters, search, openRequest, leave, armTrace, sourceOf, wantSource,
     targets, target, setTargetId, result, busy, check, days, setDays, form, setForm, showForm, setShowForm, error, setError, formError, setFormError, formField, watchNote,
     setCapture, sendAgain, removeTarget, addTarget, startCheck, qsOpen, qsList, toggleQueries
   };

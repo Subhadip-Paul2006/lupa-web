@@ -3,11 +3,22 @@ import type { Probe } from "@lupa/core";
 import { kind, state } from "@lupa/core";
 import { shortClass } from "@lupa/core";
 import { Finder } from "./Finder";
-import { lastOpened, recentClasses } from "./recent";
+import { lastOpened } from "./recent";
+import { Wrapped } from "./names";
+import { watchPhrase } from "./describe";
+import { mem } from "./lupa";
 import type { Shared } from "./shared";
 import type { Me } from "./lupa";
 
 export { recentClasses, remember } from "./recent";
+
+/** Every class this person could pick up: the ones opened lately, then the ones they watch (newest first), without repeats. */
+function pickable(app: string, probes: Probe[], me: string): string[] {
+  let list: string[] = [];
+  try { list = JSON.parse(mem.get("lupa.recent." + app) || "[]"); } catch { list = []; }
+  for (const p of probes.filter((q) => q.app === app && q.createdBy === me).reverse()) if (!list.includes(p.class)) list.push(p.class);
+  return list;
+}
 
 interface Props {
   /** True once the first answer about connected programs has arrived. */
@@ -60,7 +71,11 @@ export function Home({ loaded, shared, app, probes, me, onOpen }: Props) {
       </div>
     );
   }
-  const names = recentClasses(app, probes, me.name).slice(0, 3);
+  const every = pickable(app, probes, me.name);
+  const names = every.slice(0, 3);
+  // The same watches and the same words as the top of the rail.
+  const mineWatches = probes.filter((p) => p.app === app && (!me.write || p.createdBy === me.name));
+  const mineCount = mineWatches.length;
   const opened = lastOpened(app);
   return (
     <div className="home">
@@ -77,16 +92,18 @@ export function Home({ loaded, shared, app, probes, me, onOpen }: Props) {
           <h2>Pick up where you left off</h2>
           {names.length === 0 && <div className="dashnote">Nothing opened yet. Search for a class above to open it.</div>}
           {names.map((name) => {
-            const sentence = (name === opened ? "Last opened: " + name + ". " : "") + (watchSentence(probes, app, name, me.name) || (name === opened ? "" : "You have no watch on it yet."));
+            const sentence = (name === opened ? "Last opened. " : "") + (watchSentence(probes, app, name, me.name) || (name === opened ? "" : "You have no watch on it yet."));
             const watch = probes.filter((p) => p.app === app && p.class === name).sort(byStart);
             const own = watch.filter((p) => p.createdBy === me.name).pop() ?? watch.pop();
             return (
-              <button type="button" key={name} className="pick" onClick={() => onOpen(name, own ? own.id : null)}>
-                <span className="grow"><b>{shortClass(name)}</b>{" "}<span className="mono">{name}</span><span className="said">{sentence.trim()}</span></span>
+              <button type="button" key={name} className="pick" aria-label={name + ". " + sentence.trim()} onClick={() => onOpen(name, own ? own.id : null)}>
+                <span className="grow"><b><Wrapped name={shortClass(name)} /></b><span className="mono">{name}</span><span className="said">{sentence.trim()}</span></span>
                 {arrow}
               </button>
             );
           })}
+          {mineCount > 0 && <p className="pickmore">{watchPhrase(mineWatches) + " in " + app + "."}</p>}
+          {every.length > names.length && <p className="pickmore">{names.length + " of " + every.length.toLocaleString("en-GB") + " classes. Open the rail for the rest."}</p>}
         </section>
         <section className="card how">
           <h2>How a watch works</h2>

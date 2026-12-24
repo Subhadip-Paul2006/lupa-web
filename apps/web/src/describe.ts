@@ -1,4 +1,5 @@
-import type { RawEvent, Run } from "@lupa/core";
+import type { Probe, RawEvent, Run } from "@lupa/core";
+import { state } from "@lupa/core";
 import { api, type Method, type Outline } from "./lupa";
 
 /** One answer per class and application for the whole page visit, so the rail, the search list and the class view do not each ask again. */
@@ -16,23 +17,46 @@ export function giveMethods(app: string, className: string, methods: Method[] | 
   if (methods) answers.set(key(app, className), methods);
 }
 
+/** Every class whose methods are known so far, with its methods (the search list reads methods from here without asking again). */
+export function allKnownMethods(app: string): [string, Method[]][] {
+  const out: [string, Method[]][] = [];
+  const prefix = app + "\n";
+  for (const [k, v] of answers) if (v && k.startsWith(prefix)) out.push([k.slice(prefix.length), v]);
+  return out;
+}
+
+const listeners = new Set<() => void>();
+/** Called whenever the methods of one more class became known. Returns the way to stop listening. */
+export function onDescribed(cb: () => void): () => void { listeners.add(cb); return () => { listeners.delete(cb); }; }
+
+/** At most this many classes are described at the same time, so a screen full of classes cannot flood the application. */
+const SLOTS = 6;
+let running = 0;
+const waiting: (() => void)[] = [];
+const slot = (): Promise<void> => (running < SLOTS ? (running++, Promise.resolve()) : new Promise<void>((go) => waiting.push(() => { running++; go(); })));
+const free = (): void => { running--; waiting.shift()?.(); };
+
 /** Asks the application to describe a class. The application answers "pending" for a moment first; null means it never answered. */
-export function describeClass(app: string, className: string): Promise<Method[] | null> {
+export function describeClass(app: string, className: string, alive?: () => boolean): Promise<Method[] | null> {
   const k = key(app, className);
   const have = answers.get(k);
   if (have !== undefined) return Promise.resolve(have);
-  const running = asking.get(k);
-  if (running) return running;
+  const running0 = asking.get(k);
+  if (running0) return running0;
   const query = "app=" + encodeURIComponent(app) + "&class=" + encodeURIComponent(className);
   const job = (async () => {
-    for (let attempt = 0; attempt < 8; attempt++) {
-      try {
-        const outline = await api.get<Outline>("/describe?" + query);
-        if (outline && !outline.pending) { const list = outline.methods ?? null; if (list) answers.set(k, list); return list; }
-      } catch { return null; }
-      await new Promise((wait) => setTimeout(wait, 800));
-    }
-    return null;
+    await slot();
+    try {
+      if (alive && !alive()) return null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          const outline = await api.get<Outline>("/describe?" + query);
+          if (outline && !outline.pending) { const list = outline.methods ?? null; if (list) { answers.set(k, list); listeners.forEach((cb) => cb()); } return list; }
+        } catch { return null; }
+        await new Promise((wait) => setTimeout(wait, 800));
+      }
+      return null;
+    } finally { free(); }
   })().finally(() => { asking.delete(k); });
   asking.set(k, job);
   return job;
@@ -101,18 +125,37 @@ export function valuesByLine(run: Run): ValueRow[] {
 /** How many events each line of every block run reported, counted from the events themselves (the run list folds repeated lambda calls into one). */
 export function lineCounts(runs: Run[], events: RawEvent[]): Map<string, Map<number, number>> {
   const out = new Map<string, Map<number, number>>();
-  const parsed = events.map((e) => ({ e, at: new Date(e.time).getTime(), line: parseInt(String(e.location).split(":").pop() ?? "", 10) || 0, lambda: e.location.includes(".lambda:") }));
+  const parsed = events.map((e) => ({ e, at: new Date(e.time).getTime(), run: e.run, line: parseInt(String(e.location).split(":").pop() ?? "", 10) || 0, lambda: e.location.includes(".lambda:") }));
   for (const run of runs) {
     if (run.kind !== "blk" || !run.path) continue;
     const from = new Date(run.id.split("|")[0]).getTime(), to = new Date(run.time).getTime();
     const counts = new Map<number, number>();
     for (const p of parsed) {
-      if (p.e.agent !== run.agent || !p.lambda || p.at < from || p.at > to) continue;
+      if (p.e.agent !== run.agent || !p.lambda || p.run !== run.number || (!p.run && (p.at < from || p.at > to))) continue;
       counts.set(p.line, (counts.get(p.line) ?? 0) + 1);
     }
     out.set(run.id, counts);
   }
   return out;
+}
+
+/**
+ * Whether a lambda that begins on line n ran in this run. It often runs later than the line that hands it over: all the steps
+ * of a stream are handed over first. Its body reports with lines of its own, on line n or, for a longer body, below it.
+ */
+export function lambdaRan(run: Run, n: number, textOf: (n: number) => string | undefined): boolean {
+  if (run.frames.some((f) => f.line === n && (f.lambda || f.lambdaCalled))) return true;
+  const below = Math.min(...run.frames.filter((f) => f.lambda && f.line > n).map((f) => f.line));
+  if (!isFinite(below) || !/(->|->\s*\{)\s*(\/\/.*)?$/.test(textOf(n) ?? "")) return false;
+  // The first line below that ran inside a lambda is this one's, unless another lambda begins in between or the body has ended.
+  let depth = 0;
+  for (let line = n; line < below; line++) {
+    const text = (textOf(line) ?? "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/.*$/g, "");
+    if (line > n && LAMBDA_LINE.test(text)) return false;
+    depth += text.split("{").length - text.split("}").length;
+    if (line > n && depth <= 0 && text.includes("}")) return false;
+  }
+  return true;
 }
 
 export interface LambdaTimes { ran: { line: number; times: number }[]; never: number[] }
@@ -121,13 +164,12 @@ export interface LambdaTimes { ran: { line: number; times: number }[]; never: nu
 export function lambdaTimes(run: Run, counts: Map<number, number> | undefined, textOf: (n: number) => string | undefined, from: number, to: number): LambdaTimes {
   const ran = [...(counts ?? new Map<number, number>())].map(([line, times]) => ({ line, times })).sort((a, b) => a.line - b.line);
   const never: number[] = [];
+  if (run.cut) return { ran, never };   // the lambda may have run after the last thing the watch reported
   const path = run.path ?? [];
   for (let n = from; n <= to; n++) {
     const text = textOf(n);
     if (text === undefined || !path.includes(n) || !LAMBDA_LINE.test(text) || /^\s*(case|default)\b/.test(text)) continue;
-    const at = run.frames.findIndex((f) => f.line === n && !f.lambda);
-    const after = run.frames[at + 1];
-    if (!(at >= 0 && (run.frames[at].lambdaCalled || (after && after.lambda)))) never.push(n);
+    if (!lambdaRan(run, n, textOf)) never.push(n);
   }
   return { ran, never };
 }
@@ -137,3 +179,21 @@ export const lineList = (lines: number[]): string => lines.join(", ").replace(/,
 
 /** An object's identity hash ("Node@3f2a") is different in every run and says nothing about the value, so two values that differ only there are the same value. */
 export const canon = (value: string | null | undefined): string => String(value ?? "").replace(/@[0-9a-f]{4,8}\b/g, "@");
+
+/**
+ * The one phrase for how many watches there are, on the rail, on All watches and on Home: "138 watches, 34 collecting".
+ * A watch is every watch the server holds for the application (running, waiting, could not start, finished).
+ * Collecting is a watch that is not finished and did not fail: it has values or waits for the code to run.
+ */
+export function watchWords(watches: number, collecting: number): string {
+  return (watches === 1 ? "1 watch" : watches.toLocaleString("en-GB") + " watches") + ", " + (collecting === 0 ? "none collecting" : collecting.toLocaleString("en-GB") + " collecting");
+}
+
+/** True while a watch still runs or waits for the code to run: not finished and not failed. */
+export function isCollecting(p: Probe): boolean {
+  const s = state(p);
+  return s.key !== "finished" && !(s.key === "problem" && s.done);
+}
+
+/** "138 watches, 34 collecting" for a list of watches. */
+export const watchPhrase = (list: Probe[]): string => watchWords(list.length, list.filter(isCollecting).length);

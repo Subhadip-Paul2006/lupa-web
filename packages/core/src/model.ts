@@ -15,17 +15,27 @@ export function title(probe: Probe, short = false): string {
   return (short ? "Line " : name + ", line ") + probe.line;
 }
 
+/** The watch ended because the application came back with other code on its lines: its line numbers mean the code from before. */
+export const codeChanged = (probe: Probe): boolean => probe.ended === "changed";
+
 export interface WatchState { key: string; word: string; text: string; done?: boolean; say?: boolean }
 
 export function state(probe: Probe): WatchState {
   const statuses = probe.agents.map((agent) => agent.status);
   const failed = probe.agents.find((agent) => agent.status === "FAILED");
   const moved = probe.agents.map((agent) => agent.note || "").find((note) => note.includes("watching line"));
+  if (codeChanged(probe)) {
+    return { key: "finished", word: "Code changed", done: true, say: true, text: "The application now runs other code on these lines, so the watch has ended." };
+  }
   if (probe.status === "EXPIRED") {
     return { key: "finished", word: "Finished", done: true, text: probe.hits === 0 ? "Nothing ran through it." : probe.ended === "limit" ? "It captured what it was asked to." : "Its time ran out." };
   }
   if (probe.agents.length === 0) {
     return { key: "waiting", word: "Waiting", say: true, text: "Sent to the application. This takes a few seconds. If it stays like this for more than 30 seconds, check that the application shows as running at the top." };
+  }
+  if (probe.status === "WAITING_FOR_AGENTS") {
+    // It was in place before; the copies that had it are not connected any more.
+    return { key: "waiting", word: "Not connected", say: true, text: "No copy of the application is connected right now, so nothing is captured. The watch goes on by itself when the application is back. Its time keeps running meanwhile." };
   }
   if (statuses.includes("LINE_NOT_FOUND")) {
     return { key: "problem", word: "Problem", done: true, say: true, text: "There is no code on line " + probe.line + ". This file may differ from what is running." };
@@ -41,6 +51,10 @@ export function state(probe: Probe): WatchState {
     .map((note) => note.split("; ").find((part) => part.startsWith("The condition '")))
     .find(Boolean);
   if (warned && probe.hits === 0) return { key: "problem", word: "Check the condition", say: true, text: warned + "." };
+  const running = probe.agents.flatMap((agent) => (agent.note || "").split("; ")).find((part) => part.startsWith("the method "));
+  if (running && probe.hits === 0) {
+    return { key: "waiting", word: "Waiting", say: true, text: running[0].toUpperCase() + running.slice(1) + ". The watch starts at its next call: one that has already started cannot be watched. If it never ends, watch a line in a method that it calls." };
+  }
   if (probe.hits === 0 && statuses.includes("PENDING")) {
     return { key: "waiting", word: "Waiting", say: true, text: "Installed. The application has not run this class yet, so nothing can be shown. Use the application so this code runs, for example call the endpoint that reaches it. The values appear here by themselves." };
   }
@@ -68,6 +82,21 @@ export function newestWatch(probes: Probe[], app: string, className: string, me:
   return pick ? pick.id : null;
 }
 
+/**
+ * The watch whose values a class shows by itself when it is opened without one: it has captured something, running before
+ * finished, yours before others', newest first. Null when there is nothing to show. `gone` says that the server no longer
+ * holds the values of a watch.
+ */
+export function watchToShow(probes: Probe[], app: string, className: string, me: string | null, gone: (id: string) => boolean = () => false): string | null {
+  const rank = (probe: Probe) => (state(probe).done ? 0 : 2) + (me !== null && probe.createdBy === me ? 1 : 0);
+  let best: Probe | null = null;
+  for (const probe of probes) {
+    if (probe.app !== app || probe.class !== className || probe.hits === 0 || gone(probe.id)) continue;
+    if (best === null || rank(probe) >= rank(best)) best = probe;
+  }
+  return best ? best.id : null;
+}
+
 /** "name=value  name=value" -> Map. Values may contain spaces: split only before "word=". */
 export function parseValues(text: string | undefined | null): Values {
   const map: Values = new Map();
@@ -81,36 +110,66 @@ export function parseValues(text: string | undefined | null): Values {
 const lineOf = (where: string): number => parseInt(String(where).split(":").pop() ?? "", 10) || 0;
 const apart = (a: string, b: string): number => Math.abs(new Date(a).getTime() - new Date(b).getTime());
 
+/**
+ * Puts the captures of a watch together into runs, in the order the runs began. The agent says which captures belong
+ * together (`run`), so calls that run at the same time stay apart. Captures without that number, from an older agent,
+ * are put together by time and by the first line of the block, which is a guess.
+ */
 export function buildRuns(probe: Probe, events: RawEvent[]): Run[] {
   const list: Run[] = [];
-  let last: Run | null = null;
+  const numbered = new Map<string, Run>();
+  let last = null as Run | null;
+  // The first line of a block that reports: the lowest line of any event (lambda bodies are not a start).
+  const startLine = probe.kind !== "exception" && probe.endLine > probe.line
+    ? Math.min(...events.filter((e) => !e.location.includes(".lambda:")).map((e) => lineOf(e.location)).filter((n) => n > 0), Infinity)
+    : 0;
   for (const event of events) {
-    const id = event.time + "|" + event.agent + "|" + event.location;
+    const id = event.time + "|" + event.agent + "|" + event.location + (event.run ? "|" + event.run : "");
+    const known = event.run ? numbered.get(event.agent + "|" + event.run) : undefined;
+    const begin = (run: Run): void => {
+      if (event.run) { run.number = event.run; numbered.set(event.agent + "|" + event.run, run); } else last = run;
+      list.push(run);
+    };
     if (probe.kind === "exception") {
       const cut = event.text.indexOf(" | ");
       const what = cut < 0 ? event.text : event.text.slice(0, cut);
       const frame: Frame = { where: event.location, line: lineOf(event.location), vals: parseValues(cut < 0 ? "" : event.text.slice(cut + 3)) };
-      if (last && last.agent === event.agent && last.what === what && apart(event.time, last.time) < 2000
+      if (known) { known.frames.push(frame); continue; }
+      if (!event.run && last && last.agent === event.agent && last.what === what && apart(event.time, last.time) < 2000
           && !last.frames.some((seen) => seen.where === frame.where)) {
         last.frames.push(frame);
         continue;
       }
-      last = { id, kind: "err", agent: event.agent, host: event.host, time: event.time, what, frames: [frame] };
-      list.push(last);
+      begin({ id, kind: "err", agent: event.agent, host: event.host, time: event.time, what, frames: [frame] });
     } else if (probe.endLine > probe.line) {
       const frame: Frame = { where: event.location, line: lineOf(event.location), vals: parseValues(event.text), lambda: event.location.includes(".lambda:") };
-      if (frame.lambda && last && last.agent === event.agent && last.frames[last.frames.length - 1].line === frame.line
+      if (known) {
+        const before = known.frames[known.frames.length - 1];
+        if (frame.lambda && before.line === frame.line) before.lambdaCalled = true;
+        else { known.frames.push(frame); known.time = event.time; }
+        continue;
+      }
+      if (event.run && frame.lambda) {
+        // A lambda that ran on another thread has a run of its own. When it is written on the line that hands it over,
+        // all there is to say is that it was called, and by its line it can be told where to say that.
+        const waiting = list.filter((run) => run.number && run.agent === event.agent && apart(event.time, run.time) < 2000)
+          .flatMap((run) => run.frames.filter((seen) => !seen.lambda && seen.line === frame.line));
+        const giver = waiting.find((seen) => !seen.lambdaCalled) ?? waiting[0];
+        if (giver) { giver.lambdaCalled = true; continue; }
+      }
+      if (!event.run && frame.lambda && last && last.agent === event.agent && last.frames[last.frames.length - 1].line === frame.line
           && apart(event.time, last.time) < 2000) {
         last.frames[last.frames.length - 1].lambdaCalled = true;
         continue;
       }
-      if (last && last.agent === event.agent && frame.line > last.frames[last.frames.length - 1].line && apart(event.time, last.time) < 2000) {
+      // A run is one entry into the block. A line that is passed again inside the run (a loop) stays in the same run;
+      // a new run begins when the first line of the block reports again, or after a pause, or from another agent.
+      if (!event.run && last && last.agent === event.agent && apart(event.time, last.time) < 2000 && frame.line !== startLine) {
         last.frames.push(frame);
         last.time = event.time;
         continue;
       }
-      last = { id, kind: "blk", agent: event.agent, host: event.host, time: event.time, frames: [frame] };
-      list.push(last);
+      begin({ id, kind: "blk", agent: event.agent, host: event.host, time: event.time, frames: [frame] });
     } else {
       list.push({ id, kind: "mth", agent: event.agent, host: event.host, time: event.time, frames: [{ where: event.location, line: lineOf(event.location), vals: parseValues(event.text) }] });
     }
@@ -120,13 +179,27 @@ export function buildRuns(probe: Probe, events: RawEvent[]): Run[] {
 }
 
 /**
+ * The lines that this run could have passed: those of every run that shares a line with it, directly or through another.
+ * A block may cover two methods; a call of one of them says nothing about the lines of the other.
+ */
+export function linesWithin(runs: Run[], run: Run): number[] {
+  const lines = new Set(run.path);
+  for (let size = -1; size !== lines.size;) {
+    size = lines.size;
+    for (const other of runs) if (other.path?.some((line) => lines.has(line))) for (const line of other.path) lines.add(line);
+  }
+  return [...lines].sort((a, b) => a - b);
+}
+
+/**
  * Reads a block run: which line set which value, and the line where a value was set again.
  * A line's report shows the values BEFORE that line runs, so a change seen at one line was made by
  * the line that ran before it.
  */
 export function study(run: Run): void {
   run.path = run.frames.map((frame) => frame.line);
-  run.key = run.path.join(",");
+  // A loop passes a line more than once; the way through the block is the same however many times it went round.
+  run.key = run.path.filter((n, i) => i === 0 || n !== run.path![i - 1]).join(",");
   run.changes = new Map();
   const history = new Map<string, { line: number; value: string }[]>();
   for (let i = 1; i < run.frames.length; i++) {

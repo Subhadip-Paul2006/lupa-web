@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Shared } from "./shared";
 import type { AppInfo } from "./lupa";
-import { useRequests, type C } from "./RequestsState";
+import { DEFAULT_WITHIN, PAGE_STEP, SERVER_MAX, useRequests, type C } from "./RequestsState";
 import { RequestDetail } from "./RequestDetail";
 import { SendAgainPage } from "./RequestSend";
-import { Badge, NoProgram, PAGE, QueriesPanel, StoragePage, clock, failed, hasApp, plural, resultOf, shortClass, since } from "./RequestsParts";
+import { NoProgram, QueriesPanel, StoragePage, clock, failed, hasApp, plural, resultOf } from "./RequestsParts";
+import { MidName, simpleName } from "./names";
+import { PathName } from "./ListBits";
 import { PageTitle } from "./Shell";
 
 const HOUR = 3600000, DAY = 86400000;
@@ -31,7 +33,7 @@ function SearchBox({ c }: { c: C }) {
     const timer = setTimeout(() => { search(text.trim()); }, 300);
     return () => clearTimeout(timer);
   }, [text, q, search]);
-  return <input type="search" placeholder="Search an address, for example /orders" aria-label="Search requests" value={text} onChange={(e) => setText(e.target.value)} />;
+  return <input type="search" placeholder="Status, path or class" aria-label="Search requests" value={text} onChange={(e) => setText(e.target.value)} />;
 }
 
 /** The program the button "Requests of ..." goes to: another connected program, the first one that is online. */
@@ -58,17 +60,61 @@ function NotAvailable({ c, other, onOpenCode, onOther }: { c: C; other: string; 
   );
 }
 
+/** The class shown in the Handler column: the handler the agent named, else (for a failure) the exception it ended in. */
+function handlerShown(r: { handler?: string; error?: string }): { full: string; threw: boolean } {
+  if (typeof r.handler === "string" && r.handler) return { full: r.handler, threw: false };
+  return r.error ? { full: String(r.error), threw: true } : { full: "", threw: false };
+}
+
+/** The row that was opened last, kept while the page is open so Back returns to it. */
+let lastOpened = "";
+
 function List({ c }: { c: C }) {
-  const { list, info, filters } = c;
-  if (c.failure) return <div className="rq-empty bad" role="alert">{c.failure}</div>;
+  const { info, filters } = c;
+  const [focus, setFocus] = useState(0);
+  const [selected, setSelected] = useState(lastOpened);
+  const box = useRef<HTMLDivElement>(null);
+  const wasFocus = useRef(false);
+  const list = c.list;
   const filtered = Boolean(filters.status || filters.method || filters.q || filters.within);
+  const narrowed = Boolean(filters.status || filters.method || filters.q);
+  const open = (r: { id: string }) => { lastOpened = r.id; setSelected(r.id); c.openRequest(r); };
+
+  // j and k move, Enter opens, f shows only the failures. Typing in a field is never taken.
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) || t.isContentEditable || (t.tagName === "BUTTON" && e.key === "Enter"))) return;
+      if (e.key === "f") { e.preventDefault(); c.toggleFilter("status", "failed"); return; }
+      if (e.key !== "j" && e.key !== "k") return;
+      e.preventDefault();
+      const next = Math.max(0, Math.min(list.length - 1, focus + (e.key === "j" ? 1 : -1)));
+      setFocus(next);
+      wasFocus.current = true;
+    };
+    document.addEventListener("keydown", on);
+    return () => document.removeEventListener("keydown", on);
+  });
+  useEffect(() => {
+    if (!wasFocus.current) return;
+    wasFocus.current = false;
+    (box.current?.querySelector('[data-i="' + focus + '"]') as HTMLElement | null)?.focus();
+  }, [focus]);
+
+  if (c.failure) return <div className="rq-empty bad" role="alert">{c.failure}</div>;
   if (list.length === 0) {
     return (
       <div className="rq-empty">
-        {filtered ? (
+        {narrowed ? (
           <>
             <p>{"No request matches these filters. " + (info ? plural(info.count, "stored request") + " are hidden by them." : "")}</p>
             <button type="button" className="primary" onClick={() => c.clearFilters()}>Clear filters</button>
+          </>
+        ) : filters.within && info && info.count > 0 ? (
+          <>
+            <p>{"No request in the " + (filters.within === String(HOUR) ? "last hour" : "last 24 hours") + ". " + plural(info.count, "stored request") + " are older."}</p>
+            <button type="button" className="primary" onClick={() => c.setFilter("within", "")}>Show everything kept</button>
           </>
         ) : !c.loaded ? <p>Loading…</p>
           : info && !info.capturing ? <p>Requests are not stored right now, and nothing was stored before.</p>
@@ -81,47 +127,47 @@ function List({ c }: { c: C }) {
       </div>
     );
   }
-  const pages = Math.ceil(list.length / PAGE);
-  const page = Math.min(c.page || 0, pages - 1);
-  const shown = list.slice(page * PAGE, page * PAGE + PAGE);
+  const inWindow = !info || narrowed ? null : filters.within === String(DAY) ? info.lastDay : filters.within === String(HOUR) ? info.lastHour : filters.within === "" ? info.count : null;
+  const total = typeof inWindow === "number" ? inWindow : null;
+  const canMore = c.wanted < SERVER_MAX && c.list.length >= c.wanted && (total === null || c.list.length < total);
+  const atServerMax = c.list.length >= SERVER_MAX && (total === null || total > SERVER_MAX);
+  // The Handler column is drawn only when the server named a handler for at least one row on screen.
+  const showHandler = list.some((r) => typeof r.handler === "string" && r.handler !== "");
   return (
     <>
-      <div className="rq-table" role="table" aria-label="Requests">
-        <div className="rq-tr rq-th" role="row"><span role="columnheader">Result</span><span role="columnheader">Method</span><span role="columnheader">Address</span><span role="columnheader">Took</span><span role="columnheader" className="rq-r">When</span></div>
-        {shown.map((request) => {
+      {!showHandler && <p className="lr-nohandler">The agent does not report the handler class yet.</p>}
+      <div className={"lr-table" + (showHandler ? "" : " nohandler")} role="table" aria-label="Requests" aria-rowcount={list.length} ref={box}>
+        <div className="lr-tr lr-th" role="row"><span role="columnheader">Time</span><span role="columnheader">Method</span><span role="columnheader">Path</span><span role="columnheader">Status</span><span role="columnheader">Took</span>{showHandler && <span role="columnheader">Handler</span>}</div>
+        {list.map((request, i) => {
           const r = resultOf(request);
+          const handler = handlerShown(request);
+          const path = request.path + (request.query ? "?" + request.query : "");
           const exact = new Date(request.time).toString();
           return (
-            <div className="rq-tr rq-row" role="row" key={request.id} tabIndex={0} aria-label={r.word + " " + r.code + ", " + request.method + " " + request.path + ", " + request.ms + " ms"} onClick={() => c.openRequest(request)} onKeyDown={(e) => { if (e.key === "Enter") c.openRequest(request); }}>
-              <span role="cell" className={"rq-res " + r.tone}>{r.word + " "}<b className="mono">{r.code}</b></span>
-              <span role="cell" className="rq-method mono">{request.method}</span>
-              <span role="cell" className="rq-addr">
-                <span className="mono">{request.path + (request.query ? "?" + request.query : "")}</span>
-                {(request.error || request.slow || request.picked) && (
-                  <span className="tags">
-                    {request.error && <Badge text={shortClass(request.error)} tone="err" />}
-                    {request.slow && <Badge text="Slow" tone="warn" />}
-                    {request.picked && <Badge text="Picked" tone="ok" />}
-                  </span>
-                )}
-                {request.errorMessage && <small className="bad">{request.errorMessage}</small>}
-              </span>
-              <span role="cell" className="rq-took">{request.ms.toLocaleString() + " ms"}</span>
-              <span role="cell" className="rq-r rq-when" title={clock(request.time) + ", " + exact}>{since(request.time)}</span>
+            <div className={"lr-tr lr-row" + (selected === request.id ? " selected" : "")} role="row" key={request.id} data-i={i} tabIndex={i === Math.min(focus, list.length - 1) ? 0 : -1}
+              aria-selected={selected === request.id} title={exact}
+              aria-label={r.word + " " + r.code + ", " + request.method + " " + path + ", " + request.ms + " ms" + (handler.full ? ", " + (handler.threw ? "threw " : "handled by ") + handler.full : "")}
+              onClick={() => { setFocus(i); open(request); }} onFocus={() => setFocus(i)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); open(request); } }}>
+              <span role="cell" className="lr-time mono">{clock(request.time)}</span>
+              <span role="cell" className="lr-method mono">{request.method}</span>
+              <span role="cell" className="lr-path" title={path}><PathName path={path} />{!showHandler && handler.threw && <span className="lr-threw" title={handler.full}>{"threw " + simpleName(handler.full)}</span>}</span>
+              <span role="cell" className={"lr-status " + r.tone}><b>{r.code}</b><span className="sr-only">{" " + r.word}</span></span>
+              <span role="cell" className="lr-took">{request.ms.toLocaleString("en-GB") + " ms"}</span>
+              {showHandler && (
+                <span role="cell" className="lr-handler" title={handler.full}>
+                  {handler.full && <>{handler.threw && <span className="lr-threw">threw </span>}<MidName name={simpleName(handler.full)} /></>}
+                </span>
+              )}
             </div>
           );
         })}
       </div>
-      <div className="rq-foot">
-        <span>{(page * PAGE + 1) + " to " + (page * PAGE + shown.length) + " of " + list.length.toLocaleString() + (list.length >= 500 ? " newest. Filter to narrow it down." : "")}</span>
-        {pages > 1 && (
-          <>
-            <button type="button" disabled={page === 0} onClick={() => c.setPage(page - 1)}>Previous</button>
-            <span className="muted">{"Page " + (page + 1) + " of " + pages}</span>
-            <button type="button" disabled={page >= pages - 1} onClick={() => c.setPage(page + 1)}>Next</button>
-          </>
-        )}
+      <div className="lr-foot">
+        <span>{total !== null ? "Showing the newest " + c.list.length.toLocaleString("en-GB") + " of " + total.toLocaleString("en-GB") + "." : "Showing the newest " + list.length.toLocaleString("en-GB") + " that match."}</span>
+        {canMore && <button type="button" onClick={() => c.loadOlder()}>{"Load " + PAGE_STEP + " older"}</button>}
+        {atServerMax && <span>The server lists at most 500 at a time. Search or filter to reach older ones.</span>}
       </div>
+      <p className="lr-keys"><kbd className="tiny">j</kbd> and <kbd className="tiny">k</kbd> move, <kbd className="tiny">Enter</kbd> opens, <kbd className="tiny">f</kbd> shows only failures</p>
     </>
   );
 }
@@ -136,7 +182,8 @@ export function Requests(props: Shared & { setApp?: (app: string) => void; hasAp
   if (c.open) return <RequestDetail c={c} request={c.open} />;
   const count = (field: string) => info && info[field];
   const worst = list.find((request) => failed(request));
-  const nothingEver = c.loaded && !c.failure && info && info.count === 0 && !filters.status && !filters.method && !filters.q && !filters.within;
+  const nothingEver = c.loaded && !c.failure && info && info.count === 0 && !filters.status && !filters.method && !filters.q;
+  const narrowed2 = Boolean(filters.status || filters.method || filters.q || filters.within !== DEFAULT_WITHIN);
   const more = Boolean(filters.method || (filters.status && filters.status !== "failed"));
   if (!hasApp(props)) return <NoProgram title="Requests" lead="Kept so you can open one and see what went wrong." what="requests" go={props.go} />;
   const unavailable = Boolean(nothingEver) && !explained;
@@ -151,20 +198,21 @@ export function Requests(props: Shared & { setApp?: (app: string) => void; hasAp
         <>
           <section className="rq-card" aria-label="Find a request">
             <div className="rq-find">
+              <label className="rq-timesel"><span className="sr-only">Time</span>
+                <select aria-label="Time" value={filters.within} onChange={(e) => c.setFilter("within", e.target.value)}>
+                  <option value="">Everything kept</option><option value={String(DAY)}>Last 24 hours</option><option value={String(HOUR)}>Last hour</option>
+                </select>
+              </label>
+              <span className="rq-chips" role="group" aria-label="Show">
+                <button type="button" aria-pressed={filters.status !== "failed"} onClick={() => { if (filters.status === "failed") c.toggleFilter("status", "failed"); }}>{"All" + (info ? " " + info.count.toLocaleString("en-GB") : "")}</button>
+                <button type="button" aria-pressed={filters.status === "failed"} onClick={() => { if (filters.status !== "failed") c.toggleFilter("status", "failed"); }}>{"Only failures" + (info ? " " + Number(info.failed ?? 0).toLocaleString("en-GB") : "")}</button>
+              </span>
               <SearchBox c={c} />
-              <span className="rq-chips" role="group" aria-label="Time"><span>Time</span>
-                <Chip on={!filters.within} label="Everything kept" onClick={() => c.toggleFilter("within", "")} />
-                <Chip on={filters.within === String(DAY)} label="Last 24 hours" onClick={() => c.toggleFilter("within", String(DAY))} />
-                <Chip on={filters.within === String(HOUR)} label="Last hour" onClick={() => c.toggleFilter("within", String(HOUR))} />
-              </span>
-              <span className="rq-chips" role="group" aria-label="Show"><span>Show</span>
-                <Chip on={filters.status !== "failed"} label="All" onClick={() => { if (filters.status === "failed") c.toggleFilter("status", "failed"); }} />
-                <Chip on={filters.status === "failed"} label="Only failures" onClick={() => { if (filters.status !== "failed") c.toggleFilter("status", "failed"); }} />
-              </span>
+              <button type="button" className="rq-morebtn" aria-expanded={moreOpen || more} onClick={() => setMoreOpen(!(moreOpen || more))}>More filters</button>
+              {info && <span className="rq-kept">{filters.within === String(DAY) ? Number(info.lastDay ?? 0).toLocaleString("en-GB") + " kept in the last 24 hours" : filters.within === String(HOUR) ? Number(info.lastHour ?? 0).toLocaleString("en-GB") + " kept in the last hour" : info.count.toLocaleString("en-GB") + " kept, for " + info.days + " days"}</span>}
             </div>
             <p className="rq-p">Filter by status number, and the exact time on each row.</p>
-            <details className="rq-more" open={moreOpen || more} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
-              <summary>More filters</summary>
+            <div className="rq-more" hidden={!(moreOpen || more)}>
               <div className="rq-morerows">
                 <div><h4>Status</h4>
                   <FilterRow c={c} field="status" value="ok" label="2xx and 3xx" count={count("ok")} />
@@ -180,8 +228,8 @@ export function Requests(props: Shared & { setApp?: (app: string) => void; hasAp
                   {["GET", "POST", "PUT", "DELETE"].map((m) => <FilterRow key={m} c={c} field="method" value={m} label={m} />)}
                 </div>
               </div>
-            </details>
-            {(filters.status || filters.method || filters.q || filters.within) && <div><button type="button" onClick={() => c.clearFilters()}>Clear filters</button></div>}
+            </div>
+            {(narrowed2) && <div><button type="button" onClick={() => c.clearFilters()}>Clear filters</button></div>}
           </section>
           <section className="rq-card" aria-label="The requests">
             {info && !info.capturing && <div className="rq-warn" role="status">Requests are not stored right now. Older requests stay until their date. <button type="button" className="linkbtn" onClick={() => c.setScreen("storage")}>Change storage</button></div>}

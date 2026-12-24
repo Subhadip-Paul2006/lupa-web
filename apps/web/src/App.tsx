@@ -9,18 +9,24 @@ import { Requests } from "./Requests";
 import { AllWatches } from "./AllWatches";
 import { Connect } from "./Connect";
 import { Settings } from "./Settings";
-import { Drawer } from "./Drawer";
+import { HistoryOverlay } from "./Drawer";
 import { Rail } from "./Rail";
 import { FoldButton, Slim, useFold } from "./Fold";
 import { MenuPanel, PageFrame, TopBar, placeOf, type PlaceKey } from "./Shell";
 import { recentClasses } from "./recent";
 import { giveMethods } from "./describe";
-import { askFocusNow } from "./focus";
+import { askFocusNow, focusHeading } from "./focus";
 import type { Shared } from "./shared";
 
 function applyTheme(choice: ThemeChoice) {
   if (choice === "system") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.dataset.theme = choice;
+}
+
+/** A typed address #/history opens the page behind first (Home), then the overlay as one step on top, so Back and Close have somewhere to go. */
+if (typeof location !== "undefined" && location.hash === "#/history") {
+  history.replaceState(null, "", "#/");
+  history.pushState({ layer: "history" }, "", "#/history");
 }
 
 const NARROW = 1100;
@@ -59,16 +65,28 @@ export function App() {
   }, []);
   const [view, setView] = useState<View>(() => fromHash(location.hash));
   const [status, setStatus] = useState("");
-  const [drawer, setDrawer] = useState<null | "instances" | "history">(null);
+  const [historyOpen, setHistoryOpen] = useState(() => location.hash === "#/history");
   const [menu, setMenu] = useState(false);
   const menuWas = useRef(false);
+  /** Set when a place was chosen in the Menu: the focus then goes to the heading of the new page, not back to the Menu button. */
+  const wantHeading = useRef(false);
   useEffect(() => {
-    const parts = Array.from(document.querySelectorAll<HTMLElement>("main.view, .shellcrumbs, nav[aria-label='Watches and classes']"));
+    // While the Menu is open the page behind and the top bar take no Tab and are not read out (a click on the top bar closes the Menu).
+    const parts = Array.from(document.querySelectorAll<HTMLElement>("main.view, .shellcrumbs, nav[aria-label='Watches and classes'], header.top"));
     for (const el of parts) { if (menu) el.setAttribute("inert", ""); else if (menuWas.current) el.removeAttribute("inert"); }
-    if (menuWas.current && !menu) document.querySelector<HTMLElement>(".menubtn")?.focus();
+    if (menuWas.current && !menu && !wantHeading.current) document.querySelector<HTMLElement>(".menubtn")?.focus();
     menuWas.current = menu;
   }, [menu, view]);
   const [railOpen, setRailOpen] = useState(false);
+  const railWas = useRef(false);
+  useEffect(() => {
+    // The list sheet closed (Esc, Back, the dim layer): the focus goes back to the list button in the top bar, unless a page took it.
+    if (railWas.current && !railOpen) {
+      const active = document.activeElement;
+      if (!active || active === document.body) document.querySelector<HTMLElement>(".railbtn")?.focus();
+    }
+    railWas.current = railOpen;
+  }, [railOpen]);
   const [from, setFrom] = useState<View | null>(null);
   const [files, setFiles] = useState<Record<string, string>>({});
   const [outline, setOutline] = useState<{ className: string; methods: Method[] } | null>(null);
@@ -127,7 +145,9 @@ export function App() {
   // The Menu and the narrow-screen rail are one step in the browser history each: Back closes them.
   useEffect(() => {
     const on = () => {
-      setView(fromHash(location.hash));
+      const overlay = location.hash === "#/history";
+      setHistoryOpen(overlay);
+      if (!overlay) setView(fromHash(location.hash));   // the page behind the overlay keeps its place
       const layer = (history.state as { layer?: string } | null)?.layer;
       setMenu(layer === "menu");
       setRailOpen(layer === "rail");
@@ -145,45 +165,88 @@ export function App() {
     if ((history.state as { layer?: string } | null)?.layer) history.back();
     else { setMenu(false); setRailOpen(false); }
   }, []);
+  const closeHistory = useCallback(() => {
+    if ((history.state as { layer?: string } | null)?.layer === "history") history.back();
+    else { history.replaceState(null, "", "#/"); setHistoryOpen(false); setView(fromHash("#/")); }
+  }, []);
 
-  const go = useCallback((next: View) => {
+  /** What `go` needs to know now: which application is open, and who owns a watch. */
+  const now = useRef<{ app: string; probes: Probe[] }>({ app: "", probes: [] });
+  /** The address of a class names its application, so a reload, a second tab or a colleague opens the same one. */
+  const withApp = (next: View): View => {
+    if (next.name !== "class" || next.app) return next;
+    const owner = next.watchId ? now.current.probes.find((p) => p.id === next.watchId)?.app : undefined;
+    const name = owner ?? now.current.app;
+    return name ? { ...next, app: name } : next;
+  };
+  const go = useCallback((wantedView: View) => {
+    const next = withApp(wantedView);
     const hash = toHash(next);
     const inLayer = Boolean((history.state as { layer?: string } | null)?.layer);
     if (inLayer) history.replaceState(null, "", hash);   // the layer's step is used up: choosing something leaves it
     else if (location.hash !== hash) history.pushState(null, "", hash);
-    setMenu(false); setRailOpen(false); setDrawer(null); setSerial((n) => n + 1);
+    setMenu(false); setRailOpen(false); setHistoryOpen(false); setSerial((n) => n + 1);
     setView(next);
   }, []);
 
-  const app = apps.some((a) => a.app === chosen) ? chosen : apps[0]?.app ?? "";
+  useEffect(() => {
+    if (!wantHeading.current) return;
+    wantHeading.current = false;
+    focusHeading();
+  }, [serial]);
 
-  // A link to a watch opens the application that owns the watch, so the chip and the page agree. A link to a class that only another application has does the same.
+  // An application that was disconnected leaves the list, but its watches and their values stay: a watch of it can still be opened.
+  const openWatch = view.name === "class" && view.watchId ? probes.find((p) => p.id === view.watchId) : undefined;
+  const left = openWatch && !apps.some((a) => a.app === openWatch.app) ? openWatch.app : null;
+  // The application the address names comes first, already in the first drawing: a class must not open in another one for a moment.
+  const named = view.name === "class" ? view.app ?? "" : "";
+  const app = left ?? [named, chosen].find((name) => apps.some((a) => a.app === name)) ?? apps[0]?.app ?? "";
+  now.current = { app, probes };
+
+  // An address opens the application it names; one to a watch opens the application that owns the watch, so the chip and the page
+  // agree. One that names none (typed by hand, or an old link) opens the class where it is: in the chosen application if that has
+  // it, else in another one that does. Then the address says which.
   const wanted = view.name === "class" ? view.watchId : null;
   const wantedClass = view.name === "class" ? view.className : "";
   useEffect(() => {
     if (!me || !appsLoaded || !probesLoaded) return;
     if (!wantedClass) { setLinkNote(""); return; }
-    if (wanted) {
-      const owner = probes.find((p) => p.id === wanted);
-      if (owner) { setLinkNote(""); if (owner.app !== app) setApp(owner.app); return; }
-      setLinkNote("There is no watch with the id " + wanted + " on this server. It may have been removed, or the link may be wrong. The class is shown without it.");
+    const owner = wanted ? probes.find((p) => p.id === wanted) : undefined;
+    const settle = (name: string) => {
+      if (name !== app) setApp(name);
+      if (name === named) return;
+      const next: View = { name: "class", className: wantedClass, watchId: wanted, app: name };
+      history.replaceState(history.state, "", toHash(next));
+      shown.current = next;   // the same place, so Back keeps saying where the person came from
+      setView(next);
+    };
+    if (owner) { setLinkNote(""); settle(owner.app); return; }
+    setLinkNote(wanted ? "There is no watch with the id " + wanted + " on this server. It may have been removed, or the link may be wrong. The class is shown without it." : "");
+    if (named) {
+      if (apps.some((a) => a.app === named)) { if (named !== chosen) setApp(named); }
+      else if (!wanted) setLinkNote("The application " + named + " of this address is not connected now" + (app ? ", so the class is looked for in " + app : "") + ".");
       return;
     }
-    setLinkNote("");
-    if (!app || probes.some((p) => p.app === app && p.class === wantedClass)) return;
-    const other = probes.find((p) => p.app !== app && p.class === wantedClass);
-    if (other) { setApp(other.app); return; }
+    if (!app) return;
+    if (probes.some((p) => p.app === app && p.class === wantedClass)) { settle(app); return; }
     const tried = app + "|" + wantedClass;
     if (looked.current === tried) return;
     looked.current = tried;
-    const has = async (name: string) => { try { const found = await api.get<{ found?: boolean }>("/source?app=" + encodeURIComponent(name) + "&class=" + encodeURIComponent(wantedClass)); return Boolean(found && found.found); } catch { return false; } };
+    const has = async (name: string) => {
+      const at = "?app=" + encodeURIComponent(name);
+      try { if ((await api.get<string[]>("/classes" + at + "&q=" + encodeURIComponent(wantedClass))).includes(wantedClass)) return true; } catch { /* asked for its source instead */ }
+      try { return Boolean((await api.get<{ found?: boolean }>("/source" + at + "&class=" + encodeURIComponent(wantedClass)))?.found); } catch { return false; }
+    };
     let live = true;
     (async () => {
-      if (await has(app)) return;
-      for (const a of apps) if (a.app !== app && await has(a.app)) { if (live) setApp(a.app); return; }
+      const watching = new Set(probes.filter((p) => p.class === wantedClass).map((p) => p.app));
+      const others = apps.map((a) => a.app).filter((name) => name !== app).sort((a, b) => Number(watching.has(b)) - Number(watching.has(a)));
+      for (const name of [app, ...others]) {
+        if (await has(name)) { if (live) settle(name); else looked.current = ""; return; }
+      }
     })();
     return () => { live = false; };
-  }, [me, appsLoaded, probesLoaded, wanted, wantedClass, probes, apps, app, setApp]);
+  }, [me, appsLoaded, probesLoaded, wanted, wantedClass, named, probes, apps, app, chosen, setApp]);
 
   if (token && !me && restoring) return <SignInWaiting text="Checking your session" />;
   if (!token || !me) return <SignIn message={message} onToken={(value) => { setMessage(""); setTokenState(value); }} />;
@@ -201,8 +264,21 @@ export function App() {
   };
 
   const openClass = (className: string, watchId: string | null) => go({ name: "class", className, watchId });
+  const showWatch = (className: string, watchId: string) => {
+    const next = withApp({ name: "class", className, watchId });
+    history.replaceState(history.state, "", toHash(next));
+    shown.current = next;   // the same place, so Back keeps saying where the person came from
+    setView(next);
+  };
   const place = (key: PlaceKey) => {
-    if (key === "history") { setMenu(false); if ((history.state as { layer?: string } | null)?.layer) history.back(); setDrawer("history"); return; }
+    if (key === "history") {
+      // The Menu's own step becomes the History step: one step in the browser history, address #/history.
+      if ((history.state as { layer?: string } | null)?.layer) history.replaceState({ layer: "history" }, "", "#/history");
+      else history.pushState({ layer: "history" }, "", "#/history");
+      setMenu(false); setRailOpen(false); setHistoryOpen(true);
+      return;
+    }
+    wantHeading.current = true;
     if (key === "workspace") {
       const last = recentClasses(app, probes, me.name)[0];
       go(last && app ? { name: "class", className: last, watchId: newestWatch(probes, app, last, me.name) } : { name: "home" });
@@ -229,7 +305,7 @@ export function App() {
 
   return (
     <div className="app">
-      {view.name === "class" && !menu && !railOpen && !drawer && (
+      {view.name === "class" && !menu && !railOpen && !historyOpen && (
         <a className="skip-code" href="#workspace-code" onClick={(event) => {
           event.preventDefault(); // Keep the current hash route and watch selection.
           const code = document.getElementById("workspace-code");
@@ -242,14 +318,14 @@ export function App() {
         rail={narrow && hasRail ? { open: railOpen, onToggle: () => (railOpen ? closeLayer() : openLayer("rail")) } : null} narrow={narrow} />
       {menu && <MenuPanel app={app} me={me} current={placeOf(view)} from={here} onPlace={place} onClose={closeLayer} onSignOut={() => { setMenu(false); signOut(); }} />}
       {railOpen && <RailLayer from={here} onClose={closeLayer} />}
-      {drawer && <Drawer {...shared} tab={drawer} onTab={setDrawer} onClose={() => setDrawer(null)} onSignOut={() => { setDrawer(null); signOut(); }} who={me.name} />}
+      {historyOpen && <HistoryOverlay to={view.name === "class" ? "the code" : here} onClose={closeHistory} />}
       <p className="problem bar" role="status" aria-live="polite">{status || linkNote}</p>
       <main className="view" aria-label={pageName}>
         {view.name === "class" ? (
           <div className="cls">
             {rail}
             <ClassView key={app + "/" + view.className} app={app} className={view.className} watchId={view.watchId} me={me} probes={probes} apps={apps}
-              onOpen={openClass}
+              onOpen={openClass} onShow={showWatch}
               onChanged={refresh} onStatus={setStatus} onAll={() => go({ name: "all" })}
               onInfo={(className, info) => {
                 if (info.file) setFiles((cur) => (cur[className] === info.file ? cur : { ...cur, [className]: info.file as string }));

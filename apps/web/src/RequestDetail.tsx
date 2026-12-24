@@ -1,8 +1,10 @@
+import { errorSite, rootCause } from "./failure";
 import { useEffect, type ReactNode } from "react";
 import { api } from "./lupa";
 import { endpointShape, type C, type Req } from "./RequestsState";
 import { Badge, LOCK_ICON, LOOK_TEXT, dateTime, failed, keptUntil, plural, prettyBody, resultOf, shortClass, since } from "./RequestsParts";
 import { PageTitle } from "./Shell";
+import { OffControl } from "./ListBits";
 
 /** What the Trace tab says when this request has no trace: the board's own sentence, plus how to get one. */
 const NO_TRACE = "No trace was recorded for this request. Trace appears after you trace the next request like this one: press Trace the next one like this.";
@@ -21,7 +23,8 @@ function flowEvents(request: Req): FlowEvent[] {
     });
   }
   if (request.error) {
-    events.push({ at: request.ms, kind: "error", tag: "ERROR", text: shortClass(request.error) + (request.errorMessage ? ": " + request.errorMessage : ""), error: true, site: request.values && request.values[0] ? request.values[0].where + (request.values[0].line ? ":" + request.values[0].line : "") : "" });
+    const cause = rootCause(request)!;
+    events.push({ at: request.ms, kind: "error", tag: "ERROR", text: shortClass(cause.name) + (cause.message ? ": " + cause.message : ""), error: true, site: request.values && request.values[0] ? request.values[0].where + (request.values[0].line ? ":" + request.values[0].line : "") : "" });
   }
   return events.sort((x, y) => x.at - y.at);
 }
@@ -66,7 +69,8 @@ function WhatHappened({ c, request }: { c: C; request: Req }) {
   const outside: Req[] = (request.calls || []).filter((call: Req) => call.kind === "http");
   const logErrors = (request.logs || []).filter((line: Req) => line.level === "ERROR").length;
   if (request.error) {
-    item("It failed with " + shortClass(request.error) + (request.errorMessage ? ": " + request.errorMessage : "") + ". The client got " + request.status + ".", "stack", "Stack");
+    const cause = rootCause(request)!;
+    item("It failed with " + shortClass(cause.name) + (cause.message ? ": " + cause.message : "") + (cause.name !== request.error ? " (the framework passed it on as " + shortClass(request.error) + ")" : "") + ". The client got " + request.status + ".", "stack", "Stack");
     if (frames.length > 0) {
       const top = frames[0];
       const shown = top.vars.filter(([, value]: [string, string]) => value !== "***").slice(0, 4).map(([name, value]: [string, string]) => name + " = " + value);
@@ -297,20 +301,6 @@ function Calls({ request }: { request: Req }) {
   );
 }
 
-/** Where in the application the request failed: the method and line (from the values, else the stack) and the class to watch it in. */
-export function errorSite(request: Req): { where: string; line: number; className: string | null } | null {
-  if (!request.error) return null;
-  const frames: { cls: string; method: string; line: number }[] = [];
-  for (const m of String(request.stack || "").matchAll(/\bat ([\w.$]+)\.([\w$<>]+)\([^():]*:(\d+)\)/g)) frames.push({ cls: m[1], method: m[2], line: Number(m[3]) });
-  const top = request.values && request.values[0];
-  if (top) {
-    const hit = frames.find((f) => shortClass(f.cls) + "." + f.method === top.where && (!top.line || f.line === top.line)) ?? frames.find((f) => shortClass(f.cls) + "." + f.method === top.where);
-    return { where: top.where, line: top.line || (hit ? hit.line : 0), className: hit ? hit.cls : null };
-  }
-  const own = frames.find((f) => !/^(java|javax|jdk|sun|com\.sun|org\.springframework|org\.apache)\./.test(f.cls)) ?? frames[0];
-  return own ? { where: shortClass(own.cls) + "." + own.method, line: own.line, className: own.cls } : null;
-}
-
 function Fact({ label, children, tone }: { label: string; children: ReactNode; tone?: string }) {
   return <div className="rq-fact"><dt>{label}</dt><dd className={tone}>{children}</dd></div>;
 }
@@ -329,6 +319,7 @@ export function RequestDetail({ c, request }: { c: C; request: Req }) {
   const id = request.id.split(".").pop();
   const r = resultOf(request);
   const site = errorSite(request);
+  const cause = rootCause(request);
   const names = (c.targets || []).map((t: Req) => t.name);
   const headers = Object.entries(request.headers || {});
   const bad = failed(request);
@@ -368,7 +359,7 @@ export function RequestDetail({ c, request }: { c: C; request: Req }) {
   }
 
   const wrong = request.error
-    ? shortClass(request.error) + (site ? " in " + site.where + (site.line ? ", line " + site.line : "") : "") + (request.errorMessage ? ": " + request.errorMessage : "")
+    ? shortClass(cause!.name) + (site ? " in " + site.where + (site.line ? ", line " + site.line : "") : "") + (cause!.message ? ": " + cause!.message : "")
     : bad ? "The server answered " + request.status + " without an exception that reached Lupa." : request.status >= 400 ? "Nothing crashed. The server refused it with " + request.status + "." : "Nothing went wrong. It finished in " + request.ms.toLocaleString() + " ms.";
 
   return (
@@ -405,10 +396,12 @@ export function RequestDetail({ c, request }: { c: C; request: Req }) {
           {site && site.className && site.line > 0 && (
             <button type="button" disabled={!c.me.write} title={c.me.write ? undefined : "You can only look, so there are no Watch buttons."} onClick={() => c.watchLine(site.className as string, site.line)}>{"Watch line " + site.line}</button>
           )}
-          <button type="button" onClick={() => c.setScreen("send")}>Send this request again</button>
+          {c.me.write
+            ? <button type="button" onClick={() => c.setScreen("send")}>Send this request again</button>
+            : <OffControl label="Replay this request, off" describedBy="rq-look-why" onPress={() => document.getElementById("rq-look-why")?.scrollIntoView({ block: "nearest" })}><span>Replay this request</span></OffControl>}
         </div>
         {c.watchNote && <div className="rq-error" role="alert">{c.watchNote}</div>}
-        {!c.me.write && <div className="rq-look" role="status">{LOCK_ICON}<span><b>You can only look.</b>{" Watch line and Send again are off. " + LOOK_TEXT}</span></div>}
+        {!c.me.write && <div className="rq-look" role="status">{LOCK_ICON}<span id="rq-look-why"><b>You can only look, so Replay is off.</b>{" Watch line is off too. " + LOOK_TEXT}</span></div>}
       </section>
       <section className="rq-card rq-inside" aria-label="More about this request">
         <div className="rq-cardhead">

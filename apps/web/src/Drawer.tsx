@@ -1,14 +1,13 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./lupa";
-import type { Shared } from "./shared";
-import { PageFrame, PageTitle, type PlaceKey } from "./Shell";
 
 interface AuditRow { time: string; user: string; action: string; detail: string }
 
 const words: Record<string, string> = {
   "probe.create": "started watching", "probe.delete": "stopped watching", "events.read": "looked at captured values",
   "account.create": "added a person", "account.delete": "removed a person", "masking.update": "changed what is hidden",
-  "account.password": "changed a password", "app.connect": "connected a program", "app.disconnect": "disconnected a program"
+  "account.password": "changed a password", "app.connect": "connected a program", "app.disconnect": "disconnected a program",
+  "session.open": "signed in", "session.refused": "gave a wrong password", "session.locked": "is locked out"
 };
 
 /** What each filter shows. "Settings" is what changes how Lupa is set up: names, people, programs, request storage. */
@@ -16,109 +15,138 @@ const FILTERS = [
   ["all", "Everything", () => true],
   ["watches", "Started and stopped", (a: string) => a.startsWith("probe.")],
   ["values", "Looked at values", (a: string) => a === "events.read"],
+  ["signins", "Sign-ins", (a: string) => a.startsWith("session.")],
   ["settings", "Settings", (a: string) => /^(masking|account|app|replay\.target)\./.test(a) || /^requests\.(limit|retention|start|stop)$/.test(a)]
 ] as const;
 
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-/** 04:14 for today; the date goes in front of the time for an earlier day. */
-function clock(iso: string): string {
+/** The clock time and, for an earlier day, the date. */
+function clock(iso: string): { time: string; day: string } {
   const date = new Date(iso);
-  if (isNaN(date.getTime())) return String(iso || "");
-  const hm = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  return sameDay(date, new Date()) ? hm : date.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " " + hm;
+  if (isNaN(date.getTime())) return { time: String(iso || ""), day: "" };
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return { time, day: sameDay(date, new Date()) ? "" : date.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) };
 }
 
-/** The History page: who started and stopped watches, and who looked at captured values. */
-export function HistoryPage({ me }: Pick<Shared, "me">) {
+const FOCUSABLE = "button:not([disabled]), input:not([disabled]), [tabindex='0']";
+
+/**
+ * History as an overlay at #/history (Data-History): one step in the browser history, drawn over the page that was open.
+ * Focus goes to the heading; Tab stays inside; the page behind is inert; Esc (first the person filter, then the overlay), Back and Close close it.
+ * `onClose` is history.back(): the owner of the address does the rest. When it closes, the focus goes back to the Menu button, else to the page heading.
+ */
+export function HistoryOverlay({ to, onClose }: { to: string; onClose(): void }) {
   const [audit, setAudit] = useState<AuditRow[] | null>(null);
   const [failure, setFailure] = useState<{ status?: number; text: string } | null>(null);
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
+  const [person, setPerson] = useState("");
+  const [stop, setStop] = useState(0);
+  const rows = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const closer = useRef(onClose);
+  closer.current = onClose;
 
   useEffect(() => {
     let live = true;
-    setAudit(null); setFailure(null);
     api.get<AuditRow[]>("/audit?limit=200").then((rows) => { if (live) setAudit([...rows].reverse()); })
-      .catch((f: { status?: number; message: string }) => { if (live) setFailure({ status: f.status, text: f.status === 403 ? "Only people who can see every application can read the history." : "Could not load: " + f.message }); });
+      .catch((f: { status?: number; message: string }) => {
+        if (!live) return;
+        setFailure({ status: f.status, text: f.status === 403 ? "Only people who can see every application can read the history." : "Could not load: " + f.message });
+      });
     return () => { live = false; };
   }, []);
 
+  // The page behind is covered: it takes no Tab and is not read out. When the overlay closes the focus goes to the Menu button, else to the page heading.
+  useEffect(() => {
+    const behind = Array.from(document.querySelectorAll<HTMLElement>("main.view, .shellcrumbs, nav[aria-label='Watches and classes'], header.top"));
+    const held = behind.filter((node) => !node.hasAttribute("inert"));
+    held.forEach((node) => node.setAttribute("inert", ""));
+    heading.current?.focus();
+    const on = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault(); event.stopPropagation();
+        if (document.activeElement === field.current && field.current && field.current.value) setPerson(""); else closer.current();
+        return;
+      }
+      if (event.key === "/" && !(event.target instanceof HTMLInputElement) && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); field.current?.focus(); return; }
+      if (event.key !== "Tab" || !panel.current) return;
+      const stops = Array.from(panel.current.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (stops.length === 0) return;
+      const at = stops.indexOf(document.activeElement as HTMLElement);
+      event.preventDefault();
+      stops[at < 0 ? (event.shiftKey ? stops.length - 1 : 0) : (at + (event.shiftKey ? stops.length - 1 : 1)) % stops.length].focus();
+    };
+    document.addEventListener("keydown", on, true);
+    return () => {
+      document.removeEventListener("keydown", on, true);
+      held.forEach((node) => node.removeAttribute("inert"));
+      (document.querySelector<HTMLElement>(".menubtn") ?? document.querySelector<HTMLElement>("main.view h1"))?.focus();
+    };
+  }, []);
+
+  const counts = useMemo(() => FILTERS.map(([, , test]) => (audit ? audit.filter((row) => (test as (a: string) => boolean)(row.action)).length : 0)), [audit]);
   const test = FILTERS.find((f) => f[0] === filter)![2] as (a: string) => boolean;
-  const shown = audit ? audit.filter((row) => test(row.action)) : null;
-  const refused = failure?.status === 403;
-  return (
-    <div className="hx-page" id="history-page">
-      <PageTitle title="History" pill={refused || !me.write ? <span className="wo-lookpill">Can only look</span> : "All applications"}
-        lead={refused ? "The history lists who started and stopped watches and who looked at captured values." : "Who started and stopped watches, and who looked at captured values."} />
-      {failure ? <section className="ac-card hx-fail" role="status"><p>{failure.text}</p></section> : (
-        <>
-          <p className="hx-intro">Newest first, the latest 200 entries. Every application shows in one list; the Details text names the application. "looked at captured values" is written at most once a minute for each reader and watch.</p>
-          <div className="hx-filters" role="group" aria-label="Show">
-            {FILTERS.map(([id, text]) => <button type="button" key={id} className={"hx-filter" + (filter === id ? " on" : "")} aria-pressed={filter === id} onClick={() => setFilter(id)}>{text}</button>)}
-          </div>
-          <section className="ac-card hx-card" aria-label="History">
-            {!shown ? <div className="ac-none">Loading…</div> : shown.length === 0 ? <div className="ac-none">{audit && audit.length ? "Nothing in this list." : "Nothing is recorded yet."}</div> : (
-              <table className="hx-table">
-                <thead><tr><th scope="col">Time</th><th scope="col">Who</th><th scope="col">Did what</th><th scope="col">Details</th></tr></thead>
-                <tbody>
-                  {shown.map((row, index) => (
-                    <tr key={index}>
-                      <td className="mono muted">{clock(row.time)}</td>
-                      <th scope="row">{row.user}</th>
-                      <td>{words[row.action] || row.action}</td>
-                      <td className="mono muted">{row.detail}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-        </>
-      )}
-    </div>
-  );
-}
+  const needle = person.trim().toLowerCase();
+  const shown = audit ? audit.filter((row) => test(row.action) && (!needle || (row.user + " " + row.detail + " " + (words[row.action] || row.action)).toLowerCase().includes(needle))) : null;
 
-/**
- * History as a page of its own, drawn over the page that was open (the board says: no address of its own).
- * `onClose` shows the page below again. Esc closes it; so does going to another address.
- */
-export function Drawer(props: Shared & { tab: "instances" | "history"; onTab(tab: "instances" | "history"): void; onClose(): void; onSignOut(): void; who: string }) {
-  const { onClose, go, app, me } = props;
-  const [top, setTop] = useState(56);
-
-  useLayoutEffect(() => {
-    const measure = () => { const bar = document.querySelector("header.top"); if (bar) setTop(Math.round(bar.getBoundingClientRect().bottom)); };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
-
-  // The page below is covered: it must not take Tab or be read out while this page is open (it would repeat Places and the crumbs).
-  useEffect(() => {
-    const behind = Array.from(document.querySelectorAll<HTMLElement>("main.view"));
-    behind.forEach((node) => node.setAttribute("inert", ""));
-    return () => behind.forEach((node) => node.removeAttribute("inert"));
-  }, []);
-
-  useEffect(() => {
-    const on = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    document.addEventListener("keydown", on);
-    const start = location.hash;
-    const watch = setInterval(() => { if (location.hash !== start) onClose(); }, 120);
-    return () => { document.removeEventListener("keydown", on); clearInterval(watch); };
-  }, [onClose]);
-
-  const place = (key: PlaceKey) => {
-    if (key === "history") return;
-    onClose();
-    go(key === "workspace" ? { name: "home" } : { name: key === "all" ? "all" : key === "apps" ? "connect" : key });
+  // The rows are one Tab stop: the row that is current. Up, Down, Home, End, PageUp and PageDown move inside the list.
+  const at = shown ? Math.max(0, Math.min(stop, shown.length - 1)) : 0;
+  const move = (event: React.KeyboardEvent) => {
+    if (!shown || shown.length === 0) return;
+    const jump = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : event.key === "PageDown" ? 10 : event.key === "PageUp" ? -10 : 0;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? shown.length - 1 : jump ? Math.max(0, Math.min(shown.length - 1, at + jump)) : -1;
+    if (next < 0 || event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    setStop(next);
+    requestAnimationFrame(() => rows.current?.querySelector<HTMLElement>('[data-i="' + next + '"]')?.focus());
   };
 
   return (
-    <div className="hx-over" role="region" aria-label="History" style={{ top }}>
-      <PageFrame current="history" app={app} page="History" onPlace={place} onHome={() => { onClose(); go({ name: "home" }); }}>
-        <HistoryPage me={me} />
-      </PageFrame>
-    </div>
+    <>
+      <div className="hxo-scrim" onClick={onClose} />
+      <aside className="hxo" id="history-page" role="dialog" aria-modal="true" aria-labelledby="hxo-h" ref={panel}>
+        <div className="hxo-head">
+          <h2 id="hxo-h" tabIndex={-1} ref={heading}>History</h2>
+          <span className="hxo-addr mono">#/history</span>
+          <button type="button" className="hxo-close" onClick={onClose}>Close</button>
+        </div>
+        {failure ? <div className="ac-none dashed hxo-fail" role="status">{failure.text}</div> : (
+          <>
+            <p className="hxo-lead">Who started, stopped and looked. Newest first, the latest 200.</p>
+            <div className="hxo-filters">
+              <div className="hxo-chips" role="group" aria-label="Show">
+                {FILTERS.map(([id, text], i) => (
+                  <button type="button" key={id} className={"hxo-chip" + (filter === id ? " on" : "")} aria-pressed={filter === id} onClick={() => { setFilter(id); setStop(0); }}>
+                    {text}{audit && <span className="tiny" data-tiny="">{counts[i]}</span>}
+                  </button>
+                ))}
+              </div>
+              <label className="hxo-person">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="M13.2 13.2 17 17" /></svg>
+                <input ref={field} value={person} placeholder="Person or class" aria-label="Person or class" autoComplete="off" onChange={(e) => { setPerson(e.target.value); setStop(0); }} />
+                <span className="tiny keyhint" data-tiny="" aria-hidden="true">/</span>
+              </label>
+            </div>
+            <div className="hxo-rows" role="list" aria-label="History" ref={rows} onKeyDown={move}>
+              {!shown ? <div className="ac-none">Loading…</div> : shown.length === 0 ? <div className="ac-none">{audit && audit.length ? "Nothing in this list." : "Nothing is recorded yet."}</div> : shown.map((row, index) => {
+                const when = clock(row.time);
+                const did = words[row.action] || row.action;
+                return (
+                  <div className="hxo-row" role="listitem" tabIndex={index === at ? 0 : -1} data-i={index} onFocus={() => setStop(index)} key={index} aria-label={(when.day ? when.day + " " : "") + when.time + ", " + row.user + ", " + did + ", " + row.detail}>
+                    <span className="hxo-time mono"><span>{when.time}</span>{when.day && <span className="tiny" data-tiny="">{when.day}</span>}</span>
+                    <b className="hxo-who">{row.user}</b>
+                    <span className="hxo-did">{did}</span>
+                    <span className="hxo-detail mono" title={row.detail}>{row.action.startsWith("session.") ? row.detail.replace(/^(too many )?wrong passwords?,? /, "") : row.detail}</span>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="hxo-foot">{"Esc or Back closes this and returns you to " + to + "."}</p>
+          </>
+        )}
+      </aside>
+    </>
   );
 }

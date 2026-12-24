@@ -78,8 +78,18 @@ describe("parity with the shipped web code", () => {
     }
   });
   it("routes round-trip", () => {
-    for (const hash of ["#/", "#/all", "#/requests", "#/connect", "#/settings", "#/class/demo.Hard", "#/class/demo.Hard/p1"]) {
+    for (const hash of ["#/", "#/all", "#/requests", "#/connect", "#/settings", "#/class/demo.Hard", "#/class/demo.Hard/p1", "#/class/demo.Hard?app=orders", "#/class/demo.Hard/p1?app=orders"]) {
       expect(toHash(fromHash(hash))).toBe(hash);
     }
+  });
+  it("an address names its application, and a broken one is still read", () => {
+    expect(fromHash("#/class/demo.Hard/p1?app=orders")).toEqual({ name: "class", className: "demo.Hard", watchId: "p1", app: "orders" });
+    expect(fromHash("#/class/demo.Hard")).toEqual({ name: "class", className: "demo.Hard", watchId: null });
+    expect(fromHash("#/class/demo.Hard%?app=%")).toEqual({ name: "class", className: "demo.Hard%", watchId: null, app: "%" });
+  });
+  it("a watch whose code changed is finished and says why", () => {
+    const changed = state({ ...block, status: "EXPIRED", ended: "changed" });
+    expect(changed.done).toBe(true);
+    expect(changed.text).toContain("other code on these lines");
   });
 });

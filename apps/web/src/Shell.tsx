@@ -1,3 +1,4 @@
+import { MidName } from "./names";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { View } from "@lupa/core";
 import type { AppInfo, Me } from "./lupa";
@@ -108,11 +109,11 @@ export interface TopBarProps {
 export function TopBar(p: TopBarProps) {
   const { shared, apps, me, view, backLabel, onBack, onPickApp, menuOpen, onMenu, rail, narrow } = p;
   return (
-    <header className={"top" + (menuOpen || (rail && rail.open) ? " dimmed" : "")} aria-label="Lupa top bar">
+    <header className={"top" + (menuOpen || (rail && rail.open) ? " dimmed" : "")} aria-label="Lupa top bar" onClick={menuOpen ? onMenu : undefined}>
       <a className="brand" href="#/" aria-label="Lupa, home"><Logo /></a>
       {backLabel && (
         <button type="button" className="backbtn" onClick={onBack}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10H4M9 5l-5 5 5 5" /></svg><span>{"Back to " + backLabel}</span>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10H4M9 5l-5 5 5 5" /></svg><span className="backtxt" title={"Back to " + backLabel}>Back to <MidName name={backLabel.replace(/\.java$/, "")} /></span>
         </button>
       )}
       {rail && (
@@ -145,31 +146,49 @@ export interface MenuProps {
   onClose(): void;
 }
 
-/** The Menu: one list of six places, who is signed in, Sign out. */
+/**
+ * The Menu: one list of six places, who is signed in, Sign out. It is a dialog that keeps the focus inside (Data-Menu):
+ * stops 1 to 6 are the places, 7 is Sign out; Tab and Shift+Tab wrap, Up, Down, Home and End move, Esc and the scrim close it.
+ */
 export function MenuPanel({ app, me, current, from, onPlace, onSignOut, onClose }: MenuProps) {
-  const first = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const closer = useRef(onClose);
   closer.current = onClose;
   useEffect(() => {
-    first.current?.focus();
-    const on = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closer.current(); } };
+    const stops = () => Array.from(panel.current?.querySelectorAll<HTMLElement>("button.menuitem, button.signout") ?? []);
+    const first = stops();
+    (first.find((el) => el.classList.contains("now")) ?? first[0])?.focus();
+    const on = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closer.current(); return; }
+      const list = stops();
+      if (list.length === 0) return;
+      const at = list.indexOf(document.activeElement as HTMLElement);
+      const go = (to: number) => { event.preventDefault(); event.stopPropagation(); list[(to + list.length) % list.length].focus(); };
+      if (event.key === "Tab") {
+        if (at < 0) go(event.shiftKey ? list.length - 1 : 0);
+        else go(at + (event.shiftKey ? -1 : 1));
+      } else if (event.key === "ArrowDown") go(at < 0 ? 0 : at + 1);
+      else if (event.key === "ArrowUp") go(at < 0 ? list.length - 1 : at - 1);
+      else if (event.key === "Home") go(0);
+      else if (event.key === "End") go(list.length - 1);
+    };
     document.addEventListener("keydown", on, true);
     return () => document.removeEventListener("keydown", on, true);
   }, []);
   return (
     <>
       <div className="menuscrim" onClick={onClose} />
-      <div className="menupanel" role="dialog" aria-label="Menu">
+      <div className="menupanel" role="dialog" aria-modal="true" aria-label="Menu" ref={panel}>
         <nav className="menuplaces" aria-label="Places in the Menu">
-          {PLACES.map((place, i) => (
-            <button type="button" key={place.key} ref={i === 0 ? first : undefined} className={"menuitem" + (place.key === current ? " now" : "")} aria-current={place.key === current ? "page" : undefined} onClick={() => onPlace(place.key)}>
+          {PLACES.map((place) => (
+            <button type="button" key={place.key} className={"menuitem" + (place.key === current ? " now" : "")} aria-current={place.key === current ? "page" : undefined} onClick={() => onPlace(place.key)}>
               {ICONS[place.key]}
               <span><b>{place.title}</b><span className="note">{place.note(app)}</span></span>
             </button>
           ))}
         </nav>
         <hr />
-        <div className="menuwho"><span>{"Signed in as " + me.name}</span><button type="button" className="linkbtn" onClick={onSignOut}>Sign out</button></div>
+        <div className="menuwho"><span>{"Signed in as " + me.name}</span><button type="button" className="linkbtn signout" onClick={onSignOut}>Sign out</button></div>
         <p className="menunote">{"Esc or Back closes this menu and returns to " + from + ". It is one step in history."}</p>
       </div>
     </>

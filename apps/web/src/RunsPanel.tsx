@@ -1,13 +1,19 @@
 import type { Probe, Run } from "@lupa/core";
-import { plural, state } from "@lupa/core";
+import { linesWithin, partialRuns, partialSentence, plural, state } from "@lupa/core";
 import { compactValue } from "@lupa/core";
 import { ago, lambdaTimes, lineList, valuesByLine } from "./describe";
-import { HiddenNote, RecordedNote, Stepper } from "./Inspector";
+import { GoneNote, HiddenNote, RecordedNote, Stepper } from "./Inspector";
 import type { Me } from "./lupa";
 
 interface Props {
   probe: Probe;
+  /** The server holds no events for this watch although it counted hits. */
+  gone?: boolean;
   runs: Run[];
+  /** How many events the server returned for this watch (fewer than its line hits means only part of the runs can be shown). */
+  held?: number;
+  /** The line hits the watch had when those events were read. */
+  heldOf?: number;
   current: Run | null;
   className: string;
   me: Me;
@@ -24,8 +30,9 @@ interface Props {
 const unpack = (name: string): string => name.replace(/^([a-z][\w$]*\.)+/, "");
 
 /** The runs of a block watch, or the errors of an exception watch, one at a time. */
-export function RunsPanel({ probe, runs, current, me, onPick, fold, counts, textOf, scope = "block" }: Props) {
+export function RunsPanel({ probe, gone, runs, held, heldOf, current, me, onPick, fold, counts, textOf, scope = "block" }: Props) {
   const block = probe.kind !== "exception" && probe.endLine > probe.line;
+  // The runs are counted and remembered for the lists in ClassView, as soon as the events arrive, also while this panel is folded.
   const heading = block ? "Values" : "Errors seen";
   const head = <div className="ptitle"><h2>{heading}</h2>{fold}</div>;
   if (runs.length === 0 || !current) {
@@ -33,7 +40,7 @@ export function RunsPanel({ probe, runs, current, me, onPick, fold, counts, text
     return (
       <aside className="panel runs values">
         {head}
-        <p className="note">{s.done && probe.hits === 0 ? "Nothing to show. " + s.text : probe.hits > 0 && !s.done ? "Loading what the watch captured…" : s.text}</p>
+        {gone ? <GoneNote /> : <p className="note">{s.done && probe.hits === 0 ? "Nothing to show. " + s.text : probe.hits > 0 && !s.done ? "Loading what the watch captured…" : s.text}</p>}
         <HiddenNote /><RecordedNote me={me} />
       </aside>
     );
@@ -43,20 +50,21 @@ export function RunsPanel({ probe, runs, current, me, onPick, fold, counts, text
 
   if (block) {
     const rows = valuesByLine(current);
+    const part = held !== undefined && partialRuns({ ...probe, hits: heldOf ?? probe.hits }, held) ? partialSentence(held, heldOf ?? probe.hits) : undefined;
     const inside = rows.some((r) => r.inside);
     const lambdas = textOf ? lambdaTimes(current, counts, textOf, probe.line, probe.endLine) : null;
     const groups = new Map<string, Run[]>();
     for (const run of runs) { const list = groups.get(run.key!) ?? []; list.push(run); groups.set(run.key!, list); }
-    const union = [...new Set(runs.flatMap((r) => r.path!))].sort((a, b) => a - b);
     const label = (run: Run) => {
+      const union = linesWithin(runs, run);
       const skipped = union.filter((n) => !run.path!.includes(n));
-      return skipped.length === 0 ? "All " + union.length + " lines ran" : (skipped.length === 1 ? "Line " : "Lines ") + skipped.join(", ").replace(/, (\d+)$/, " and $1") + " did not run";
+      return skipped.length === 0 ? (union.length === 1 ? "Line " + union[0] + " ran" : "All " + union.length + " lines ran") : (skipped.length === 1 ? "Line " : "Lines ") + skipped.join(", ").replace(/, (\d+)$/, " and $1") + " did not run";
     };
     const ordered = [...groups.values()].sort((a, b) => b.length - a.length);
     return (
       <aside className="panel runs values">
         {head}
-        <Stepper noun="Run" index={index} count={runs.length} run={current} listed={probe.hits} onMove={pick} />
+        <Stepper noun="Run" index={index} count={runs.length} run={current} listed={probe.hits} partial={part} onMove={pick} />
         {groups.size > 1 && (
           <>
             <p className="note">{"Different ways through this " + scope + ":"}</p>
