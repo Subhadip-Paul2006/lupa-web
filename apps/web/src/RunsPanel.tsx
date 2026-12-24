@@ -1,5 +1,5 @@
 import type { Probe, Run } from "@lupa/core";
-import { partialRuns, partialSentence, plural, state } from "@lupa/core";
+import { linesWithin, partialRuns, partialSentence, plural, state } from "@lupa/core";
 import { compactValue } from "@lupa/core";
 import { ago, lambdaTimes, lineList, valuesByLine } from "./describe";
 import { GoneNote, HiddenNote, RecordedNote, Stepper } from "./Inspector";
@@ -55,10 +55,10 @@ export function RunsPanel({ probe, gone, runs, held, heldOf, current, me, onPick
     const lambdas = textOf ? lambdaTimes(current, counts, textOf, probe.line, probe.endLine) : null;
     const groups = new Map<string, Run[]>();
     for (const run of runs) { const list = groups.get(run.key!) ?? []; list.push(run); groups.set(run.key!, list); }
-    const union = [...new Set(runs.flatMap((r) => r.path!))].sort((a, b) => a - b);
     const label = (run: Run) => {
+      const union = linesWithin(runs, run);
       const skipped = union.filter((n) => !run.path!.includes(n));
-      return skipped.length === 0 ? "All " + union.length + " lines ran" : (skipped.length === 1 ? "Line " : "Lines ") + skipped.join(", ").replace(/, (\d+)$/, " and $1") + " did not run";
+      return skipped.length === 0 ? (union.length === 1 ? "Line " + union[0] + " ran" : "All " + union.length + " lines ran") : (skipped.length === 1 ? "Line " : "Lines ") + skipped.join(", ").replace(/, (\d+)$/, " and $1") + " did not run";
     };
     const ordered = [...groups.values()].sort((a, b) => b.length - a.length);
     return (

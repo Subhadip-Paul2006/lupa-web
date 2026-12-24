@@ -26,7 +26,11 @@ export interface Probe {
   agents: AgentState[];
 }
 
-export interface RawEvent { time: string; agent: string; host?: string; location: string; text: string }
+export interface RawEvent {
+  time: string; agent: string; host?: string; location: string; text: string;
+  /** Captures of one agent with the same number belong together. An older agent does not send it. */
+  run?: number;
+}
 
 export type Values = Map<string, string>;
 
@@ -46,6 +50,8 @@ export interface Run {
   agent: string;
   host?: string;
   time: string;
+  /** The number the agent gave to this run. Without it the run was put together by time and line. */
+  number?: number;
   what?: string;
   frames: Frame[];
   path?: number[];

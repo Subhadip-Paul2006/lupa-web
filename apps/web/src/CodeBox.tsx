@@ -76,6 +76,8 @@ interface Props {
   onWatchMethod?(): void;
   /** How many errors of the shown kind were thrown on each line. */
   thrown?: Map<number, number>;
+  /** Lines of the block that belong to other methods than the shown run. */
+  elsewhere?: Set<number>;
 }
 
 const stripComment = (text: string) => text.replace(/\/\/.*$/, "");
@@ -155,7 +157,7 @@ export function CodeBox(p: Props) {
         const thrown = Boolean(frame && run && run.frames[0] === frame);
         const hot = Boolean((run && run.kind === "blk" && run.focal && run.focal.line === n) || thrown || (run && run.kind === "mth" && run.frames[0].line === n));
         const ranHere = ran || Boolean(frame && !thrown) || Boolean(run && run.kind === "mth" && run.frames[0].line === n);
-        const skipped = Boolean(run && run.kind === "blk" && n >= first && n <= last && !ran && !/^\s*(\/\/.*)?$/.test(line.text));
+        const skipped = Boolean(run && run.kind === "blk" && n >= first && n <= last && !ran && !p.elsewhere?.has(n) && !/^\s*(\/\/.*)?$/.test(line.text));
         const unsure = Boolean(p.unsure && run && run.kind === "mth" && n >= p.unsure.from && n <= p.unsure.to && n !== p.unsure.line && line.text.trim() !== "");
         const classes = ["crow"];
         if (skipped) classes.push("skipped");

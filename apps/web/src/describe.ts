@@ -125,13 +125,13 @@ export function valuesByLine(run: Run): ValueRow[] {
 /** How many events each line of every block run reported, counted from the events themselves (the run list folds repeated lambda calls into one). */
 export function lineCounts(runs: Run[], events: RawEvent[]): Map<string, Map<number, number>> {
   const out = new Map<string, Map<number, number>>();
-  const parsed = events.map((e) => ({ e, at: new Date(e.time).getTime(), line: parseInt(String(e.location).split(":").pop() ?? "", 10) || 0, lambda: e.location.includes(".lambda:") }));
+  const parsed = events.map((e) => ({ e, at: new Date(e.time).getTime(), run: e.run, line: parseInt(String(e.location).split(":").pop() ?? "", 10) || 0, lambda: e.location.includes(".lambda:") }));
   for (const run of runs) {
     if (run.kind !== "blk" || !run.path) continue;
     const from = new Date(run.id.split("|")[0]).getTime(), to = new Date(run.time).getTime();
     const counts = new Map<number, number>();
     for (const p of parsed) {
-      if (p.e.agent !== run.agent || !p.lambda || p.at < from || p.at > to) continue;
+      if (p.e.agent !== run.agent || !p.lambda || p.run !== run.number || (!p.run && (p.at < from || p.at > to))) continue;
       counts.set(p.line, (counts.get(p.line) ?? 0) + 1);
     }
     out.set(run.id, counts);

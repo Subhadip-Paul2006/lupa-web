@@ -104,48 +104,85 @@ export function parseValues(text: string | undefined | null): Values {
 const lineOf = (where: string): number => parseInt(String(where).split(":").pop() ?? "", 10) || 0;
 const apart = (a: string, b: string): number => Math.abs(new Date(a).getTime() - new Date(b).getTime());
 
+/**
+ * Puts the captures of a watch together into runs, in the order the runs began. The agent says which captures belong
+ * together (`run`), so calls that run at the same time stay apart. Captures without that number, from an older agent,
+ * are put together by time and by the first line of the block, which is a guess.
+ */
 export function buildRuns(probe: Probe, events: RawEvent[]): Run[] {
   const list: Run[] = [];
-  let last: Run | null = null;
+  const numbered = new Map<string, Run>();
+  let last = null as Run | null;
   // The first line of a block that reports: the lowest line of any event (lambda bodies are not a start).
   const startLine = probe.kind !== "exception" && probe.endLine > probe.line
     ? Math.min(...events.filter((e) => !e.location.includes(".lambda:")).map((e) => lineOf(e.location)).filter((n) => n > 0), Infinity)
     : 0;
   for (const event of events) {
-    const id = event.time + "|" + event.agent + "|" + event.location;
+    const id = event.time + "|" + event.agent + "|" + event.location + (event.run ? "|" + event.run : "");
+    const known = event.run ? numbered.get(event.agent + "|" + event.run) : undefined;
+    const begin = (run: Run): void => {
+      if (event.run) { run.number = event.run; numbered.set(event.agent + "|" + event.run, run); } else last = run;
+      list.push(run);
+    };
     if (probe.kind === "exception") {
       const cut = event.text.indexOf(" | ");
       const what = cut < 0 ? event.text : event.text.slice(0, cut);
       const frame: Frame = { where: event.location, line: lineOf(event.location), vals: parseValues(cut < 0 ? "" : event.text.slice(cut + 3)) };
-      if (last && last.agent === event.agent && last.what === what && apart(event.time, last.time) < 2000
+      if (known) { known.frames.push(frame); continue; }
+      if (!event.run && last && last.agent === event.agent && last.what === what && apart(event.time, last.time) < 2000
           && !last.frames.some((seen) => seen.where === frame.where)) {
         last.frames.push(frame);
         continue;
       }
-      last = { id, kind: "err", agent: event.agent, host: event.host, time: event.time, what, frames: [frame] };
-      list.push(last);
+      begin({ id, kind: "err", agent: event.agent, host: event.host, time: event.time, what, frames: [frame] });
     } else if (probe.endLine > probe.line) {
       const frame: Frame = { where: event.location, line: lineOf(event.location), vals: parseValues(event.text), lambda: event.location.includes(".lambda:") };
-      if (frame.lambda && last && last.agent === event.agent && last.frames[last.frames.length - 1].line === frame.line
+      if (known) {
+        const before = known.frames[known.frames.length - 1];
+        if (frame.lambda && before.line === frame.line) before.lambdaCalled = true;
+        else { known.frames.push(frame); known.time = event.time; }
+        continue;
+      }
+      if (event.run && frame.lambda) {
+        // A lambda that ran on another thread has a run of its own. When it is written on the line that hands it over,
+        // all there is to say is that it was called, and by its line it can be told where to say that.
+        const waiting = list.filter((run) => run.number && run.agent === event.agent && apart(event.time, run.time) < 2000)
+          .flatMap((run) => run.frames.filter((seen) => !seen.lambda && seen.line === frame.line));
+        const giver = waiting.find((seen) => !seen.lambdaCalled) ?? waiting[0];
+        if (giver) { giver.lambdaCalled = true; continue; }
+      }
+      if (!event.run && frame.lambda && last && last.agent === event.agent && last.frames[last.frames.length - 1].line === frame.line
           && apart(event.time, last.time) < 2000) {
         last.frames[last.frames.length - 1].lambdaCalled = true;
         continue;
       }
       // A run is one entry into the block. A line that is passed again inside the run (a loop) stays in the same run;
       // a new run begins when the first line of the block reports again, or after a pause, or from another agent.
-      if (last && last.agent === event.agent && apart(event.time, last.time) < 2000 && frame.line !== startLine) {
+      if (!event.run && last && last.agent === event.agent && apart(event.time, last.time) < 2000 && frame.line !== startLine) {
         last.frames.push(frame);
         last.time = event.time;
         continue;
       }
-      last = { id, kind: "blk", agent: event.agent, host: event.host, time: event.time, frames: [frame] };
-      list.push(last);
+      begin({ id, kind: "blk", agent: event.agent, host: event.host, time: event.time, frames: [frame] });
     } else {
       list.push({ id, kind: "mth", agent: event.agent, host: event.host, time: event.time, frames: [{ where: event.location, line: lineOf(event.location), vals: parseValues(event.text) }] });
     }
   }
   for (const run of list) if (run.kind === "blk") study(run);
   return list;
+}
+
+/**
+ * The lines that this run could have passed: those of every run that shares a line with it, directly or through another.
+ * A block may cover two methods; a call of one of them says nothing about the lines of the other.
+ */
+export function linesWithin(runs: Run[], run: Run): number[] {
+  const lines = new Set(run.path);
+  for (let size = -1; size !== lines.size;) {
+    size = lines.size;
+    for (const other of runs) if (other.path?.some((line) => lines.has(line))) for (const line of other.path) lines.add(line);
+  }
+  return [...lines].sort((a, b) => a - b);
 }
 
 /**

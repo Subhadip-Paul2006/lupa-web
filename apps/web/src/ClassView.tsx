@@ -7,7 +7,7 @@ import { shownPackage } from "./railModel";
 import { onFocus, peekFocus, takeFocus } from "./focus";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RawEvent, Run, Selection } from "@lupa/core";
-import { buildRuns, countWords, counted, countedRuns, dropRuns, rememberGone, rememberRuns, nounOf, drag, kind, knownGone, navigate, plural, press, shortClass, state, timeLeft, title, watchToShow } from "@lupa/core";
+import { buildRuns, countWords, counted, countedRuns, dropRuns, rememberGone, rememberRuns, nounOf, drag, kind, knownGone, linesWithin, navigate, plural, press, shortClass, state, timeLeft, title, watchToShow } from "@lupa/core";
 import { api, type AppInfo, type Me, type Method, type Outline, type Probe, type Source } from "./lupa";
 import { CodeBox, type CodeLine } from "./CodeBox";
 import { LineControl } from "./LineControl";
@@ -107,6 +107,12 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onShow,
   }, [app, open?.id, hits]);
 
   const run = runs.find((r) => r.id === runId) ?? null;
+  // The lines of the block that only other methods passed: this run could not have run them, so it does not say that it did not.
+  const elsewhere = useMemo(() => {
+    if (run?.kind !== "blk") return undefined;
+    const within = new Set(linesWithin(runs, run));
+    return new Set(runs.flatMap((r) => r.path ?? []).filter((line) => !within.has(line)));
+  }, [runs, run]);
   const same = (() => {
     if (!source?.found || !outline?.methods) return null;
     let checked = 0, wrong = 0;
@@ -343,7 +349,7 @@ export function ClassView({ app, className, watchId, me, probes, onOpen, onShow,
           onToggleChip={(key) => setOpenChips((cur) => { const next = new Set(cur); if (next.has(key)) next.delete(key); else next.add(key); return next; })}
           onKey={onKey} onFocusRow={setKb}
           onOpenWatch={(p) => onOpen(className, p.id)}
-          thrown={thrownAt}
+          thrown={thrownAt} elsewhere={elsewhere}
           unsure={open && run && run.kind === "mth" && heldBy ? { from: heldBy.line, to: Math.max(heldBy.end, heldBy.line), line: open.line, method: wholeMethod ? bare(wholeMethod.name) : null } : null}
           onWatchMethod={wholeMethod ? () => start({ kind: "line", line: wholeMethod.line, endLine: wholeMethod.end, expr: [] }) : undefined} />
         {sel && (
